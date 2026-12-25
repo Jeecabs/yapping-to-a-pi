@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="no-gl">
+<html lang="en" class="is-still">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,136 +11,164 @@
   <meta property="og:url" content="https://computerlisten.com/">
   <meta property="og:title" content="computer, listen">
   <meta property="og:description" content="hold a key, talk, let go. your mac types what you said.">
-  <meta property="og:image" content="https://computerlisten.com/og.jpg">
+  <meta property="og:image" content="https://computerlisten.com/img/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="a mouth drawn in black lines on lime, over the words: say it out loud">
+  <meta property="og:image:alt" content="the words computer, listen in huge dotted letters, with a lime comma">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="img/icon.png">
   <link rel="apple-touch-icon" href="img/icon.png">
   <script>
-    // Without scripts or a graphics card it's still a page. With both, the lines draw it.
-    document.documentElement.classList.remove("no-gl");
+    // Without scripts or a graphics card there are pictures. With both, there's the real thing.
+    document.documentElement.classList.remove("is-still");
   </script>
   <link rel="stylesheet" href="style.css">
-  <link rel="preload" as="font" type="font/woff2" href="fonts/anybody.woff2" crossorigin>
-  <link rel="preload" as="fetch" href="img/mouth.avif" crossorigin>
+  <link rel="preload" as="font" type="font/woff2" href="fonts/departure-mono.woff2" crossorigin>
+  <link rel="modulepreload" href="three/three.min.js">
   <link rel="modulepreload" href="listen.js">
-  <link rel="modulepreload" href="gl.js">
+  <link rel="modulepreload" href="darkroom.js">
   <link rel="modulepreload" href="glsl.js">
+  <link rel="modulepreload" href="keys.js">
   <link rel="modulepreload" href="letters.js">
-  <link rel="modulepreload" href="lips.js">
-  <link rel="modulepreload" href="scenes.js">
+  <link rel="modulepreload" href="passes.js">
+  <link rel="modulepreload" href="rig.js">
+  <link rel="modulepreload" href="setups.js">
+  <link rel="modulepreload" href="shapes.js">
   <link rel="modulepreload" href="sound.js">
-  <link rel="modulepreload" href="strings.js">
-  <script type="module" src="main.js" onerror="document.documentElement.classList.add('no-gl')"></script>
+  <link rel="modulepreload" href="things.js">
+  <link rel="modulepreload" href="trip.js">
+  <link rel="modulepreload" href="windows.js">
+  <link rel="modulepreload" href="world.js">
+  <script type="module" src="main.js" onerror="document.documentElement.classList.add('is-still')"></script>
 </head>
 <body>
   <a class="skip" href="#main">skip to the page</a>
-  <canvas class="lines" data-lines aria-hidden="true"></canvas>
+  <canvas class="world" data-world aria-hidden="true"></canvas>
 
-  <header class="top" data-top>
-    <a class="mark" href="#top"><img src="img/icon.png" alt="" width="256" height="256"><span>computer, listen</span></a>
+  <header class="menubar">
+    <a class="mark" href="#top" aria-label="computer, listen">c<b>,</b></a>
     <nav aria-label="on this page">
+      <a href="#keys">keys</a>
       <a href="#clean">cleanup</a>
-      <a href="#keys">shortcuts</a>
       <a href="#private">privacy</a>
       <a href="#pi">pi</a>
+      <a href="#get">download</a>
     </nav>
-    <button type="button" data-sound>sound off</button>
-    <a class="button" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
+    <button type="button" data-sound hidden>sound off</button>
+    <span class="mic" data-mic hidden>mic off</span>
+    <time data-clock></time>
   </header>
 
   <main id="main">
-    <section class="hero" id="top" data-beat>
-      <p class="block pitch" data-block><span>hold a key, talk, let go.</span> <span>your mac types it.</span></p>
-      <h1 class="loud" data-words><span>say it</span> <span>out</span> <span>loud</span></h1>
-    </section>
-
-    <section class="how" id="how" data-beat>
-      <h2 class="sr">how it works</h2>
-      <div class="stage" data-stage-box>
-        <div class="step" data-step data-on>
-          <p class="loud" data-words>hold</p>
-          <p class="block" data-block>any key you like. it starts as fn.</p>
-        </div>
-        <div class="step is-loudest" data-step>
-          <p class="loud" data-words>talk</p>
-          <p class="block" data-block>ramble, start again, it's all ears.</p>
-        </div>
-        <div class="step is-quieter" data-step>
-          <p class="loud" data-words>let go</p>
-          <p class="block" data-block>it's typed, right where your cursor is. it never presses return.</p>
-        </div>
+    <section id="top" data-beat style="--tall: 330">
+      <h1 class="sr">computer, listen</h1>
+      <div class="intro" data-open="0 0.2">
+        <p>you talk.<br>your mac types.</p>
+        <a class="button" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
       </div>
     </section>
 
-    <section class="clean" id="clean" data-beat>
-      <div class="row">
-        <div class="block" data-block>
-          <h2>say um all you like.</h2>
-          <p>cleanup takes it out and adds the full stops. it's off until you want it.</p>
-        </div>
-        <button type="button" class="switch" role="switch" aria-checked="false" data-clean data-block><span>cleanup</span><b>off</b><b>on</b></button>
-      </div>
-      <div class="sentence">
-        <p class="loud" data-messy>um can we uh move thursday to like friday the dentist happened</p>
-        <p class="loud" data-tidy aria-hidden="true">Can we move Thursday to Friday? The dentist happened.</p>
-      </div>
-    </section>
-
-    <section class="keys" id="keys" data-beat>
-      <div class="list">
-        <h2 class="block" data-block>pick any key.</h2>
+    <section id="keys" data-beat>
+      <h2 class="sr">hold a key.</h2>
+      <div class="win keys" data-open="0.97 1.72">
+        <p class="bar"><span>keys</span></p>
         <ul>
-          <li class="block" data-block><button type="button" data-bind="hold" data-default="fn" aria-label="hold to talk"><b>fn</b></button> <span>hold to talk</span></li>
-          <li class="block" data-block><button type="button" data-bind="handsfree" data-default="fn+space" aria-label="hands-free"><b>fn</b><b>space</b></button> <span>hands-free</span></li>
-          <li class="block" data-block><button type="button" data-bind="edit" data-default="control+fn" aria-label="edit what's selected"><b>control</b><b>fn</b></button> <span>edit what's selected</span></li>
-          <li class="block" data-block><button type="button" data-bind="cancel" data-default="esc" aria-label="cancel"><b>esc</b></button> <span>cancel</span></li>
+          <li><button type="button" data-bind="hold" data-default="fn" aria-label="hold to talk"><kbd>fn</kbd></button> hold to talk</li>
+          <li><button type="button" data-bind="handsfree" data-default="fn+space" aria-label="hands-free"><kbd>fn</kbd><kbd>space</kbd></button> hands-free</li>
+          <li><button type="button" data-bind="edit" data-default="control+fn" aria-label="edit by voice"><kbd>control</kbd><kbd>fn</kbd></button> edit by voice</li>
+          <li><button type="button" data-bind="cancel" data-default="esc" aria-label="cancel"><kbd>esc</kbd></button> cancel</li>
         </ul>
-      </div>
-      <div class="glyph" aria-hidden="true"><b class="loud" data-glyph>fn</b></div>
-    </section>
-
-    <section class="private" id="private" data-beat>
-      <div class="block" data-block>
-        <h2>it stays between you and your mac.</h2>
-        <p><span>no account,</span> <span>no cloud,</span> <span>no recordings.</span></p>
+        <p class="note"><span class="when-idle">every key is yours. pick one, then press any other.</span><span class="when-touch">on your mac, you can change every one.</span></p>
       </div>
     </section>
 
-    <section class="pi" id="pi" data-beat>
-      <h2 class="sr">it works in pi too</h2>
-      <p class="loud" data-words aria-hidden="true">pi</p>
-      <div class="notes">
-        <p class="block" data-block>it's in <a href="https://github.com/badlogic/pi-mono">pi</a> too. press <kbd>F6</kbd>, or any key you like, talk, press it again. your words wait in the prompt.</p>
-        <div class="block command" data-block><code data-command>pi install https://github.com/Jeecabs/yapping-to-a-pi</code><button type="button" data-copy>copy</button></div>
+    <section id="talk" data-beat>
+      <h2 class="sr">talk.</h2>
+      <div class="caption" data-open="1.94 2.72"><p>ramble. start again. it keeps up.</p></div>
+    </section>
+
+    <section id="type" data-beat>
+      <h2 class="sr">let go.</h2>
+      <div class="caption" data-open="2.94 3.72">
+        <p>it's typed where your cursor is.</p>
+        <p>it never presses return.</p>
       </div>
     </section>
 
-    <section class="get" id="get" data-beat>
-      <div class="stage" data-stage-box>
-        <div class="inside" data-inside>
-          <h2 class="shout">go on, say something.</h2>
-          <a class="button is-large" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
-          <p>free. 1.6 MB, for macOS 26.</p>
-          <footer>
-            <a href="https://github.com/Jeecabs/yapping-to-a-pi">source</a>
-            <a href="https://github.com/Jeecabs/yapping-to-a-pi/releases">releases</a>
-            <a href="https://github.com/Jeecabs/yapping-to-a-pi/blob/main/LICENSE">GPL-3.0</a>
-          </footer>
+    <section id="clean" data-beat style="--tall: 300">
+      <h2 class="sr">say it messy. get it clean.</h2>
+      <div class="win output" data-open="3.92 4.74">
+        <p class="bar"><span data-output-title>as said</span></p>
+        <p class="text" data-output>um so the bug is in the super base client uh can you make the next js route return early instead of nesting everything</p>
+        <div class="passes" hidden>
+          <button type="button" role="switch" aria-checked="false" data-pass="cleanup">cleanup</button>
+          <button type="button" role="switch" aria-checked="false" data-pass="dictionary">dictionary</button>
+          <button type="button" role="switch" aria-checked="false" data-pass="style">style</button>
+          <button type="button" role="switch" aria-checked="false" data-pass="shorter">voice edit</button>
         </div>
       </div>
+    </section>
+
+    <section id="private" data-beat style="--tall: 300">
+      <h2 class="sr">nothing leaves the room.</h2>
+      <div class="receipt" data-open="5.42 5.8">
+        <div class="paper">
+          <p>computer, listen</p>
+          <p>what happened to your voice</p>
+          <dl>
+            <div><dt>recognition</dt><dd>on device</dd></div>
+            <div><dt>cleanup</dt><dd>on device</dd></div>
+            <div><dt>audio saved</dt><dd>0 bytes</dd></div>
+            <div><dt>cloud requests</dt><dd>0</dd></div>
+            <div><dt>analytics</dt><dd>none</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section id="pi" data-beat>
+      <h2 class="sr">also lives in pi.</h2>
+      <div class="win term" data-open="5.94 6.74">
+        <p class="bar"><span>pi</span></p>
+        <div class="text">
+          <p><code data-command>pi install https://github.com/<wbr>Jeecabs/<wbr>yapping-to-a-pi</code> <button type="button" data-copy hidden>copy</button></p>
+          <p>press <kbd>F6</kbd> or any key you like, talk, press it again.</p>
+          <p class="prompt" aria-hidden="true">&gt; <span data-prompt></span><i class="caret"></i></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="get" data-beat>
+      <h2 class="sr">talk to your computer.</h2>
+      <div class="win dmg" data-open="6.94 7.74">
+        <p class="bar"><span>computer, listen.dmg</span></p>
+        <div class="text">
+          <a class="button is-large" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download data-take>download for mac</a>
+          <p>free. 1.6 MB,<br>for macOS 26.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="end" data-beat style="--tall: 170">
+      <footer class="foot" data-open="7.95 99">
+        <a href="https://github.com/Jeecabs/yapping-to-a-pi">source</a>
+        <a href="https://github.com/Jeecabs/yapping-to-a-pi/releases">releases</a>
+        <a href="https://github.com/Jeecabs/yapping-to-a-pi/blob/main/LICENSE">GPL-3.0</a>
+        <a href="#top">back to the top</a>
+      </footer>
     </section>
   </main>
 
-  <p class="loud said" data-said aria-hidden="true"></p>
-  <p class="sr" data-typed role="status"></p>
+  <div class="win note-pad" data-pad>
+    <p class="bar" data-drag><span>untitled.txt</span></p>
+    <p class="text" data-heard><i class="caret"></i></p>
+  </div>
 
-  <button type="button" class="hold" data-hold>
+  <button type="button" class="pill" data-hold>
     <span class="when-idle">hold <kbd data-hold-label>space</kbd> and talk</span>
     <span class="when-touch">hold here and talk</span>
-    <span class="when-held" data-heard></span>
+    <span class="when-held"><canvas data-wave width="84" height="11" aria-hidden="true"></canvas><span data-timer>0:00</span></span>
   </button>
+  <p class="sr" data-announce role="status"></p>
 </body>
 </html>

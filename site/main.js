@@ -1,365 +1,439 @@
-// One set of lines, and somebody talking at them.
+// The logo is an island, and the page is a trip round it.
 
+import * as THREE from "./three/three.min.js";
 import {
-  $, $$, Dictation, HoldKey, Sound, clamp, comboLabels, copyOnClick, damp, defined, isModifier, isTouch, keyLabel,
-  onFrame, recordKeys, reduceMotion, sendToMacOnPhones,
+  $, $$, Dictation, HoldKey, SAMPLES, Sound, Timeline, clamp, copyOnClick, damp, defined, isTouch, onFrame, range,
+  reduceMotion, sendToMacOnPhones, smooth,
 } from "./listen.js";
-import { Pace, Painter } from "./gl.js";
-import { loadLetters } from "./letters.js";
-import { Lips, edges } from "./lips.js";
-import { Words, makeScenes } from "./scenes.js";
-import { buildVoice } from "./sound.js";
-import { Strings } from "./strings.js";
+import { Darkroom } from "./darkroom.js";
+import { chooseKeys } from "./keys.js";
+import { wordsAfter } from "./passes.js";
+import { Rig } from "./rig.js";
+import { TALL, WIDE } from "./setups.js";
+import { buildMachine } from "./sound.js";
+import { Cuts, moodsOf, setLights, tallShots, wideShots } from "./trip.js";
+import { Windows, letDrag } from "./windows.js";
+import { World } from "./world.js";
 
 const root = document.documentElement;
-const painter = new Painter({ canvas: $("[data-lines]") });
-const sound = new Sound({ build: buildVoice });
-sound.attach($("[data-sound]"));
+const canvas = $("[data-world]");
+const tallScreen = matchMedia("(max-aspect-ratio: 1/1)");
 
+/**
+ * Swaps the world for pictures of it, or back again, and keeps your place.
+ * Everything's still there to read and click.
+ */
+function goWithout(isWithout) {
+  const here = $$("[data-beat]").findLast((place) => place.getBoundingClientRect().top < 2);
+  root.classList.toggle("is-still", isWithout);
+  // The pictures have a size of dot of their own.
+  if (isWithout) root.style.removeProperty("--d");
+  here?.scrollIntoView({ behavior: "instant" });
+}
+
+function openDarkroom() {
+  try { return new Darkroom({ canvas, detail: isTouch ? 0.67 : 1 }); } catch { return null; }
+}
+/** Both of these are null when there's no graphics card to draw with. */
+const darkroom = openDarkroom();
+const world = darkroom && new World();
+
+const timeline = new Timeline($$("[data-beat]"));
+const sound = new Sound({ build: buildMachine });
+sound.attach($("[data-sound]"));
+const windows = new Windows({
+  onOpen: (element) => { if (element.matches(".win, .receipt")) sound.play(element.matches(".receipt") ? "print" : "open"); },
+});
 const dictation = new Dictation();
 const holdKey = new HoldKey({ dictation });
 holdKey.attach($("[data-hold]"));
 
-const [topBar, bottomBar] = [$("[data-top]"), $("[data-hold]")];
-const lips = new Lips();
-const sections = $$("[data-beat]");
+/** How far down the page it is, in places: 3.5 is halfway through the fourth one. */
+let t = 0;
+/** Which place it's at. It counts as there a little early. */
+const beat = () => Math.floor(t + 0.12);
+const PLACE = { key: 1, speakers: 2, computer: 3, pedals: 4, room: 5, pi: 6 };
 
-/* what's going on */
+/* the menubar */
 
-let stage = "section";
-let scenes = [];
-let strings = null;
-let pace = null;
-/** The screen, in CSS pixels, under a phone's toolbars too. */
-let view = { width: innerWidth, height: innerHeight, bars: { top: 0, bottom: 0 } };
-let pitch = 10;
-let here = 0;
-let awakeUntil = 0;
+const clock = $("[data-clock]");
+const tellTime = () => { clock.textContent = new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); };
+tellTime();
+setInterval(tellTime, 10_000);
 
-const setStage = (name) => { stage = name; root.dataset.stage = name; wake(); };
-/** Nothing gets drawn while nothing moves. This keeps it drawing for a moment. */
-function wake(seconds = 3) { awakeUntil = Math.max(awakeUntil, performance.now() / 1000 + seconds); }
-const sceneOf = (id) => defined(scenes.find(({ section }) => section.id === id), `a scene for ${id}`);
+/* talking: what you say goes up in lights at the top, and after that each place does its own thing with it */
 
-/* talking, and letting go */
-
-const said = $("[data-said]");
-const typed = $("[data-typed]");
-const heard = $("[data-heard]");
-const saidWords = new Words({ painter, name: "said", element: said });
-let saidOn = 0;
+const mic = $("[data-mic]");
+const pad = $("[data-pad]");
+const page = $("[data-heard]");
+const announce = $("[data-announce]");
+const caret = Object.assign(document.createElement("i"), { className: "caret" });
+let padUntil = 0;
+/** Where you were when you last said something. */
 let saidAt = 0;
-let backAgain = 0;
-
-/** Sets the words as big as the screen allows, ready for the lines to draw. */
-function prepare(text) {
-  said.textContent = text;
-  said.style.fontSize = "";
-  for (let size = parseFloat(getComputedStyle(said).fontSize); size > 14; size *= 0.95) {
-    said.style.fontSize = `${size}px`;
-    if (said.scrollHeight <= said.clientHeight + 1 && said.scrollWidth <= said.clientWidth + 1) break;
-  }
-  saidWords.measure();
-}
-
-function backToSection() {
-  clearTimeout(backAgain);
-  setStage("section");
-}
+let saidUntil = 0;
+let startedAt = 0;
+let onScreen = "";
 
 dictation.addEventListener("state", ({ detail: { state } }) => {
+  mic.textContent = state === "listening" ? "listening" : "mic off";
   if (state !== "listening") return;
-  clearTimeout(backAgain);
-  root.toggleAttribute("data-auto", dictation.auto);
-  setStage("talking");
-  heard.textContent = "";
-  // What it'll be is already known, so the letters can be worked out while nobody's waiting for them.
-  setTimeout(() => prepare(dictation.clean), 90);
+  startedAt = performance.now();
+  saidAt = beat();
+  saidUntil = 0;
+  padUntil = Infinity;
+  onScreen = "";
+  page.replaceChildren(caret);
+  if (saidAt === PLACE.pedals) putThrough({ tokens: [], clean: null });
+  sound.play("down");
 });
 
 dictation.addEventListener("words", ({ detail: { tokens } }) => {
-  const words = document.createElement("bdi");
-  words.append(...tokens.flatMap(({ word, filler }) => [filler ? Object.assign(document.createElement("i"), { textContent: word }) : word, " "]));
-  heard.replaceChildren(words);
-  if (dictation.isListening) lips.say(defined(tokens.at(-1), "a word that was just heard").word);
+  page.replaceChildren(...tokens.flatMap(({ word, filler }) => [filler ? Object.assign(document.createElement("i"), { textContent: word }) : word, " "]), caret);
+  onScreen = tokens.map(({ word }) => word).join(" ");
+  if (saidAt === PLACE.pedals) putThrough({ tokens, clean: null });
+  if (!dictation.isListening) return;
+  const { word } = defined(tokens.at(-1), "a word that was just heard");
+  // Nothing leaves the room, once its door's shut.
+  const isKeptIn = saidAt === PLACE.room && t > 5.2;
+  if (world && !reduceMotion && !isKeptIn) darkroom.ripple({ spot: world.mouthAt(t), strength: clamp(0.5 + word.length * 0.08) });
+  sound.play("babble", { word });
 });
 
-dictation.addEventListener("cancelled", backToSection);
-
-dictation.addEventListener("final", ({ detail: { text } }) => {
-  if (said.textContent !== text) prepare(text);
-  typed.textContent = text;
-  saidAt = scrollY;
-  strings?.hush(0.4);
-  setStage("said");
-  sound.play("snap");
-  backAgain = setTimeout(backToSection, 4200);
+dictation.addEventListener("cancelled", () => {
+  page.replaceChildren(caret);
+  padUntil = 0;
+  onScreen = "";
+  putThrough(null);
 });
 
-/** The demo gives way as soon as somebody goes for a link that's under it. */
-const isReaching = () => [topBar, $(".pitch")].some((element) => element.matches(":hover, :focus-within"));
+dictation.addEventListener("final", ({ detail: { text, tokens } }) => {
+  page.replaceChildren(text, caret);
+  onScreen = text;
+  if (saidAt === PLACE.pedals) putThrough({ tokens, clean: text });
+  // At the top it's always out, and that's where it stays when you leave.
+  padUntil = t < 0.2 ? 0 : performance.now() + 4200;
+  // The demo talks to itself all day long. Only what the visitor says is read out.
+  if (dictation.touched) announce.textContent = text;
+  sound.play("up");
+  if (t > 0.1) return;
+  world?.said.show(text);
+  saidUntil = performance.now() + 3400;
+  sound.play("land");
+});
 
-/* cleanup */
-
-const cleanSwitch = $("[data-clean]");
-let hasCombed = false;
-
-function setClean(isTidy) {
-  hasCombed = true;
-  if (painter.isSupported) sceneOf("clean").isTidy = isTidy;
-  cleanSwitch.setAttribute("aria-checked", String(isTidy));
-  $("[data-messy]").setAttribute("aria-hidden", String(isTidy));
-  $("[data-tidy]").setAttribute("aria-hidden", String(!isTidy));
-  sound.play(isTidy ? "comb" : "tangle");
-  wake();
+// The demo doesn't run for anyone who'd rather things kept still, so for them it's already been typed.
+if (reduceMotion) {
+  onScreen = defined(SAMPLES.at(0), "something to say").clean;
+  page.replaceChildren(onScreen, caret);
 }
 
-/* choosing keys */
-
-const DEFAULTS = { fn: ["fn"], "fn+space": ["fn", "space"], "control+fn": ["control", "fn"], esc: ["esc"] };
-let stopRecording = null;
-
-function shout(labels) {
-  if (!painter.isSupported) return;
-  sceneOf("keys").show(labels.join("\n").replaceAll(" ", "\n"));
-  sound.play("pluck", { at: 0.2 + Math.random() * 0.6, force: 1 });
-  wake();
+/**
+ * The notepad's always out at the start. After that it's there while you talk,
+ * and for a bit once you've finished, wherever there's nothing else to put it in.
+ */
+function isPadOut({ now, here }) {
+  if (t < 0.2) return true;
+  if (now > padUntil || here !== saidAt || [PLACE.computer, PLACE.pedals, PLACE.pi].includes(here)) return false;
+  return !dictation.auto || (here === PLACE.speakers && tallScreen.matches);
 }
 
-function bindKeys() {
-  for (const button of $$("[data-bind]")) {
-    const name = button.getAttribute("aria-label");
-    const show = (labels) => {
-      button.replaceChildren(...labels.map((label) => Object.assign(document.createElement("b"), { textContent: label })));
-      button.setAttribute("aria-label", `${name}: ${labels.join(" and ")}. change it`);
+/** Breaks what's been said into lines for the computer's little screen. */
+function wrap({ text, columns, rows }) {
+  const lines = [];
+  for (const word of text.split(" ").filter(Boolean)) {
+    const line = lines.at(-1);
+    if (line !== undefined && line.length + word.length < columns) lines[lines.length - 1] = `${line} ${word}`;
+    else lines.push(word);
+  }
+  return lines.slice(-rows);
+}
+
+/* the pill */
+
+const wave = defined($("[data-wave]").getContext("2d"), "somewhere to draw the wave");
+const timer = $("[data-timer]");
+const bars = Array.from({ length: 28 }, () => 0);
+let barAt = 0;
+
+function drawPill(time) {
+  if (!dictation.isListening) { bars.fill(0); return; }
+  const seconds = Math.floor((performance.now() - startedAt) / 1000);
+  timer.textContent = `0:${String(seconds % 60).padStart(2, "0")}`;
+  if (time - barAt < 0.05) return;
+  barAt = time;
+  bars.shift();
+  bars.push(clamp(dictation.level * 1.3));
+  wave.clearRect(0, 0, 84, 11);
+  wave.fillStyle = "#d5f66b";
+  bars.forEach((bar, i) => {
+    const tall = Math.max(1, Math.round(bar * 5) * 2 + 1);
+    wave.fillRect(i * 3, (11 - tall) / 2, 2, tall);
+  });
+}
+
+/* the pedals */
+
+const PEDALS = ["cleanup", "dictionary", "style", "shorter"];
+const passes = { cleanup: false, dictionary: false, style: false, shorter: false };
+const output = $("[data-output]");
+let hasStomped = false;
+let arrivedAtPedals = 0;
+/** How hard the ground's shaking, after one's been stamped on. */
+let jolt = 0;
+/** What you've said here yourself, and how it comes out clean. Until you do, there's a sentence waiting. */
+let yours = null;
+
+function wordsOut() {
+  if (!yours) return wordsAfter(passes);
+  if (yours.clean && passes.cleanup) return yours.clean.split(" ").map((word) => ({ word, isFiller: false }));
+  return yours.tokens.map(({ word, filler }) => ({ word, isFiller: filler }));
+}
+
+function showOutput() {
+  const before = new Set([...output.childNodes].map((node) => node.textContent?.trim()));
+  const isFirst = !output.childNodes.length && !yours;
+  output.replaceChildren(...wordsOut().flatMap(({ word, isFiller }) => {
+    const kind = isFiller ? "s" : isFirst || before.has(word) ? "span" : "mark";
+    return [Object.assign(document.createElement(kind), { textContent: word }), " "];
+  }));
+  const isClean = yours ? Boolean(yours.clean) && passes.cleanup : Object.values(passes).some(Boolean);
+  $("[data-output-title]").textContent = isClean ? "cleaned up" : "as said";
+  for (const button of $$("[data-pass]")) button.setAttribute("aria-checked", String(passes[button.dataset.pass]));
+  world?.pedals.forEach((pedal, i) => { pedal.isOn = passes[PEDALS[i]]; });
+  setTimeout(() => { for (const mark of $$("mark", output)) mark.replaceWith(Object.assign(document.createElement("span"), { textContent: mark.textContent })); }, 900);
+}
+
+/** Puts what you've said through the pedals, or with nothing to put through, goes back to the sentence that was waiting. */
+function putThrough(words) {
+  if (!words && !yours) return;
+  if (!words) output.replaceChildren();
+  yours = words;
+  showOutput();
+}
+
+function stomp(name) {
+  hasStomped = true;
+  // The others need a sentence with something for them to do.
+  if (name !== "cleanup") putThrough(null);
+  passes[name] = !passes[name];
+  // The last two work on what the cleanup gives them.
+  if (passes[name] && (name === "style" || name === "shorter")) passes.cleanup = true;
+  if (name === "cleanup" && !passes.cleanup) passes.style = passes.shorter = false;
+  world?.pedals[PEDALS.indexOf(name)]?.press();
+  jolt = reduceMotion ? 0 : 1;
+  sound.play("stomp", { isOn: passes[name] });
+  showOutput();
+}
+for (const button of $$("[data-pass]")) button.addEventListener("click", () => stomp(defined(button.dataset.pass, "a pass")));
+showOutput();
+
+/* things you can touch out there */
+
+const pointer = { x: 0, y: 0, isInside: false };
+const ray = new THREE.Raycaster();
+const isOnPage = (target) => target instanceof Element && Boolean(target.closest("a, button, .win, .receipt, .menubar"));
+
+/** What's under the pointer: a pedal, the key, or nothing. */
+function touched({ clientX, clientY }) {
+  if (!world) return null;
+  ray.setFromCamera(new THREE.Vector2(clientX / canvas.clientWidth * 2 - 1, 1 - clientY / canvas.clientHeight * 2), darkroom.camera);
+  const isHit = ({ group }) => ray.intersectObject(group, true).length > 0;
+  if (beat() === PLACE.pedals) return PEDALS.find((_, i) => isHit(defined(world.pedals[i], "a pedal"))) ?? null;
+  if (beat() === PLACE.key) return isHit(world.key) ? "key" : null;
+  return null;
+}
+
+let isHoldingKey = false;
+let holdTimer = 0;
+
+function letTouch() {
+  addEventListener("pointermove", (event) => {
+    Object.assign(pointer, { x: event.clientX / innerWidth * 2 - 1, y: event.clientY / innerHeight * 2 - 1, isInside: true });
+    if (!isTouch) root.style.cursor = !isOnPage(event.target) && touched(event) ? "pointer" : "";
+  }, { passive: true });
+  root.addEventListener("pointerleave", () => { pointer.isInside = false; });
+
+  addEventListener("click", (event) => {
+    const thing = isOnPage(event.target) ? null : touched(event);
+    if (thing && thing !== "key") stomp(thing);
+  });
+  addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || isOnPage(event.target) || touched(event) !== "key") return;
+    const hold = () => { isHoldingKey = true; dictation.takeOver(); dictation.start(); };
+    // A finger might be about to scroll, so touch waits a moment to find out.
+    if (event.pointerType === "touch") holdTimer = setTimeout(hold, 170);
+    else hold();
+  });
+  for (const name of ["pointerup", "pointercancel"]) {
+    addEventListener(name, () => {
+      clearTimeout(holdTimer);
+      if (isHoldingKey) { isHoldingKey = false; dictation.finish(); }
+    });
+  }
+}
+
+let isTaking = false;
+const take = $("[data-take]");
+for (const name of ["pointerenter", "focus"]) take.addEventListener(name, () => { if (!isTaking) sound.play("disk"); isTaking = true; });
+for (const name of ["pointerleave", "blur"]) take.addEventListener(name, () => { isTaking = false; });
+
+/* pi's prompt */
+
+const PROMPT = "fix the flaky login test and tell me what was wrong";
+const prompt = $("[data-prompt]");
+let typedFor = 0;
+
+/* the world, a frame at a time */
+
+let dot = 3;
+
+function begin() {
+  const { places, name: { box } } = world;
+  const { uniforms, light } = darkroom;
+  const rig = new Rig({ camera: darkroom.camera, shots: [] });
+  const cuts = new Cuts();
+  const lamp = { x: -0.4, y: 0.3 };
+  let moods = [];
+  let size = "";
+  /** How much of the name has landed, how far the pedals have swapped the sign, and how far the tidying's got. */
+  let [arrived, swap, tidied] = [0, 0, 0];
+  let wasLoud = false;
+  const keepPad = letDrag({ handle: $("[data-drag]"), element: pad, ceiling: $(".menubar"), dotSize: () => dot });
+  /** As short as the screen ever gets, which is while a phone's address bar is out. */
+  const shortest = Object.assign(document.createElement("div"), { className: "shortest" });
+  document.body.append(shortest);
+
+  /** The windows are in big dots, about as many across as an old computer had, and the world's in finer ones. */
+  function layOut() {
+    // There's nothing to measure while it's only pictures.
+    if (root.classList.contains("is-still")) return;
+    const ratio = devicePixelRatio;
+    const isTall = tallScreen.matches;
+    // It's as tall as a phone's screen ever gets, so nothing moves when the address bar does.
+    canvas.removeAttribute("style");
+    const { clientWidth: wide, clientHeight: tall } = canvas;
+    const across = isTall ? clamp(wide * 0.5, 180, 320) : 492;
+    // Every window has to fit under its place, even with the address bar there.
+    const most = Math.floor(shortest.clientHeight * ratio / (isTall ? 340 : 236));
+    dot = clamp(Math.round(wide * ratio / across), 1, Math.max(1, most)) / ratio;
+    root.style.setProperty("--d", `${dot}px`);
+    // Two pixels is about right. Any bigger and it's all grain, and any smaller and you can't tell it's dots.
+    const fine = Math.max(1, Math.round(wide * ratio / clamp(wide / 2, 300, 960))) / ratio;
+    const [columns, rows] = [wide, tall].map((side) => Math.ceil(side / fine));
+    Object.assign(canvas.style, { width: `${columns * fine}px`, height: `${rows * fine}px` });
+    // Setting the size wipes the picture, so it's only done when it has to be.
+    if (size === `${columns} ${rows}`) return;
+    size = `${columns} ${rows}`;
+    darkroom.resize({ columns, rows, fineness: dot / fine });
+    // The name goes round the notepad where it is at the top, so that's where it's measured.
+    pad.classList.remove("is-away");
+
+    /**
+     * What's free between two things: where the middle of it is, and how much of
+     * the screen it takes up. The lower ones ride up and down with a phone's
+     * address bar, so it's what's free while the bar's out.
+     */
+    const between = (upper, lower) => {
+      const top = $(upper).offsetTop + $(upper).offsetHeight;
+      const bottom = $(lower).offsetTop - (innerHeight - shortest.clientHeight);
+      return { over: 1 - (top + bottom) / tall, high: (bottom - top) / tall };
     };
-    let labels = defined(DEFAULTS[button.dataset.default], "a default shortcut");
-    show(labels);
-    button.addEventListener("click", () => {
-      stopRecording?.();
-      button.dataset.listening = "";
-      show(["any key"]);
-      shout(labels);
-      stopRecording = recordKeys({
-        onChange: (held) => { show(held); shout(held); },
-        onDone: (binding) => {
-          stopRecording = null;
-          delete button.dataset.listening;
-          if (binding) {
-            labels = comboLabels(binding);
-            if (button.dataset.bind === "hold") {
-              holdKey.hold = binding;
-              for (const label of $$("[data-hold-label]")) label.textContent = labels.join(" ");
-            }
-            if (button.dataset.bind === "cancel") holdKey.cancel = binding;
-            shout(labels);
-          }
-          show(labels);
-        },
-      });
+    const rooms = {
+      name: isTall ? between(".intro", ".note-pad") : between(".note-pad", ".pill"),
+      logo: between(".menubar", ".pill"), type: between("#type .caption", ".pill"), end: between(".menubar", ".foot"),
+      ...(isTall ? {
+        key: between(".menubar", ".keys"), talk: between("#talk .caption", ".note-pad"), clean: between(".menubar", ".output"),
+        room: between(".menubar", ".receipt"), pi: between(".menubar", ".term"), get: between(".menubar", ".dmg"),
+      } : {
+        clean: between(".output", ".pill"),
+        // The words keep to the left edge, however wide it is, so the disk's label isn't behind the window.
+        get: { aside: Math.min(0, 1.5 * tall / wide - 1) },
+      }),
+    };
+    // The key keeps out from under the notepad where it goes after that.
+    pad.classList.add("is-away");
+    if (!isTall) rooms.key = between(".note-pad", ".pill");
+    world.setUp({ setup: isTall ? TALL : WIDE, saidTall: rooms.name.high * tall / wide });
+    rig.shots = (isTall ? tallShots : wideShots)({ places, box, rooms });
+    moods = moodsOf({ places, isTall });
+  }
+
+  function frame({ time, dt }) {
+    const scrolled = timeline.read(dt);
+    t = reduceMotion ? cuts.step({ t: scrolled, dt }) : scrolled;
+    uniforms.shown.value = cuts.shown;
+    const now = performance.now();
+    const here = beat();
+    windows.step(t);
+    // Your words come along with you if you're still talking. The ones up in lights stay behind for good.
+    if (dictation.state !== "idle") saidAt = here;
+    if (t > 0.1) saidUntil = 0;
+    pad.classList.toggle("is-open", isPadOut({ now, here }));
+    const isAway = here > 0;
+    if (pad.classList.contains("is-away") !== isAway) { pad.classList.toggle("is-away", isAway); keepPad(); }
+    drawPill(time);
+
+    // The cleanup pedal goes first by itself, if nobody's had a go.
+    if (here !== PLACE.pedals) arrivedAtPedals = 0;
+    else if (!arrivedAtPedals) arrivedAtPedals = time;
+    if (here === PLACE.pedals && !hasStomped && time - arrivedAtPedals > 2.6) { stomp("cleanup"); hasStomped = false; arrivedAtPedals = Infinity; }
+    if (here !== PLACE.pedals && dictation.state === "idle") putThrough(null);
+
+    typedFor = here === PLACE.pi ? typedFor + dt : 0;
+    // Once you've talked here, it's what you said.
+    prompt.textContent = saidAt === PLACE.pi ? onScreen : PROMPT.slice(0, reduceMotion ? PROMPT.length : Math.max(0, Math.floor((typedFor - 0.9) * 24)));
+    world.computer.show({ lines: wrap({ text: onScreen, columns: 12, rows: 5 }), hasCaret: reduceMotion || time % 1 < 0.6 });
+
+    swap = reduceMotion ? Number(passes.cleanup) : damp(swap, passes.cleanup ? 1.02 : -0.02, 5, dt);
+    tidied = reduceMotion ? Number(passes.cleanup) * 320 : clamp(tidied + (passes.cleanup ? dt * 130 : -dt * 420), 0, 320);
+    arrived = reduceMotion ? 1 : Math.max(range(t, 0.05, 0.3), Math.min(1, arrived + dt * 0.62));
+    const door = 1 - range(t, 5.08, 5.36);
+    world.step({
+      t, dt, time, arrived, level: dictation.level, saidOn: now < saidUntil ? 1 : 0, slid: smooth(range(t, 0.1, 0.6)),
+      isHeld: dictation.isListening, isTidy: swap, door: smooth(door), isTaken: isTaking, lamp: light.lamp,
     });
+    // The monitors keep murmuring to themselves.
+    const isLoud = world.babble.level > 0.5;
+    if (here === PLACE.speakers && isLoud && !wasLoud && !dictation.isListening) darkroom.ripple({ spot: world.mouthAt(t), strength: 0.45 });
+    wasLoud = isLoud;
+
+    jolt = damp(jolt, 0, 7, dt);
+    rig.move({ t, dt, time, jolt, pointer });
+    // The lamp follows the pointer. Left alone, it goes for a wander.
+    const to = pointer.isInside ? pointer : { x: reduceMotion ? -0.2 : Math.sin(time * 0.55) * 0.62, y: 0.3 };
+    for (const way of ["x", "y"]) lamp[way] = reduceMotion ? to[way] : damp(lamp[way], to[way], 4, dt);
+    setLights({ light, moods, t, rig, lamp });
+
+    const isAbove = t < 0.5 || t > 7.7;
+    uniforms.rippling.value.set(isAbove ? rig.back * 0.9 : 62, isAbove ? rig.back * 0.035 : 2.6, 1.6, 1);
+    uniforms.mess.value = range(t, 3.74, 3.98) * (1 - range(t, 4.76, 4.94));
+    const { x, y, z } = world.cleanupSpot;
+    uniforms.tidy.value.set(x, y, z, tidied);
+    darkroom.print({ scene: world.scene, time, dt });
+    sound.play("hum", { t, door, mess: uniforms.mess.value * (1 - tidied / 320) });
   }
-}
 
-// Down here any key gets shouted, just because it can.
-const MOVES_THE_PAGE = /^(Tab|Space|Enter|Arrow|Page|Home|End|Escape)/;
-addEventListener("keydown", (event) => {
-  if (sections[here]?.id !== "keys" || stage !== "section" || stopRecording || event.repeat || event.metaKey || event.ctrlKey) return;
-  if (MOVES_THE_PAGE.test(event.code) || event.code === holdKey.hold.code) return;
-  shout([isModifier(event.code) ? keyLabel(event.code).replace("right ", "") : keyLabel(event.code)]);
-});
-
-/* a hand on the strings */
-
-const pointer = { at: null, last: null, line: 0, pluckedAt: 0 };
-addEventListener("pointermove", (event) => { pointer.at = [event.clientX, event.clientY]; }, { passive: true });
-for (const name of ["pointerleave", "pointercancel"]) root.addEventListener(name, () => { pointer.at = null; pointer.last = null; });
-
-/** What the pointer did to the strings since the last frame. */
-function hand(time) {
-  const { at, last } = pointer;
-  pointer.last = at;
-  if (!at || !last || reduceMotion) return null;
-  const [across, down] = [at[0] - last[0], at[1] - last[1]];
-  const far = Math.hypot(across, down);
-  if (far < 1) return null;
-  const line = Math.floor(at[1] / pitch);
-  if (line !== pointer.line && time - pointer.pluckedAt > 0.045) {
-    pointer.line = line;
-    pointer.pluckedAt = time;
-    sound.play("pluck", { at: at[1] / view.height, force: clamp(far / 60, 0.1, 0.7) });
-  }
-  return { from: last, to: at, along: clamp(down, -60, 60) * 0.075, apart: Math.min(far, 60) * 0.05, reach: isTouch ? 30 : 38 };
-}
-
-/* the loop */
-
-const browserBar = $("meta[name='theme-color']");
-
-/** Dresses one of the bars in the colours of whatever's behind it. Safari's own bar matches the top one. */
-function dress(bar, scene) {
-  if (bar.dataset.on === scene.section.id) return;
-  bar.dataset.on = scene.section.id;
-  const style = getComputedStyle(scene.section);
-  for (const name of ["--ink", "--paper"]) bar.style.setProperty(name, style.getPropertyValue(name));
-  if (bar === topBar) browserBar.setAttribute("content", style.getPropertyValue("--ink").trim());
-}
-
-/** The solid blocks on the screen: the middle of each, and half its size. */
-function blocksOf(scene) {
-  const blocks = new Float32Array(8 * 4);
-  scene.blocks.slice(0, 8).forEach((element, i) => {
-    const { left, top, width, height } = element.getBoundingClientRect();
-    blocks.set([left + width / 2, top + height / 2, width / 2, height / 2], i * 4);
-  });
-  return blocks;
-}
-
-let blocksOn = 1;
-let scrolledTo = -1;
-let arrivedAt = 0;
-/** How far across the screen the lines have got, the first time. They start at different times, so it takes a bit more than 1. */
-let drawn = reduceMotion ? 2 : 0;
-const FAR = 1e5;
-
-function frame({ time, dt }) {
-  const touch = hand(time);
-  if (touch || scrollY !== scrolledTo || stage !== "section" || scenes[here].isRestless) wake();
-  if (time > awakeUntil) return;
-  scrolledTo = scrollY;
-  drawn = Math.min(2, drawn + dt * 1.7);
-
-  const boxes = sections.map((section) => section.getBoundingClientRect());
-  const { width, height, bars } = view;
-  const at = (y) => Math.max(0, boxes.findLastIndex(({ top }) => top <= y));
-  const now = at(innerHeight * 0.5);
-  if (now !== here) { here = now; arrivedAt = time; }
-  dress(topBar, scenes[at(bars.top * 0.5)]);
-  dress(bottomBar, scenes[at(innerHeight - bars.bottom * 0.5)]);
-
-  if (stage === "said" && (Math.abs(scrollY - saidAt) > innerHeight * 0.4 || (dictation.auto && isReaching()))) backToSection();
-  if (sections[here].id === "clean" && !hasCombed && stage === "section" && time - arrivedAt > 2.6) setClean(true);
-
-  const { level } = dictation;
-  lips.step({ dt, isTalking: dictation.isListening, level });
-  saidOn = reduceMotion ? Number(stage === "said") : damp(saidOn, stage === "said" ? 1 : 0, stage === "said" ? 15 : 9, dt);
-  blocksOn = reduceMotion ? Number(stage === "section") : damp(blocksOn, stage === "section" ? 1 : 0, 14, dt);
-
-  const seen = scenes.map((scene, i) => {
-    const { top, bottom } = boxes[i];
-    // Nothing turns into the first one, and the last one doesn't turn into anything.
-    const edge = [i === 0 ? -FAR : top, i === scenes.length - 1 ? FAR : bottom];
-    return { scene, top, bottom, edge, isHere: i === here };
-  }).filter(({ scene, top, bottom }) => scene.isMeasured && bottom > 0 && top < height);
-  let noise = {};
-  for (const { scene, top, bottom, isHere } of seen) {
-    const isSeen = drawn > 0.95 && top < innerHeight * 0.72 && bottom > innerHeight * 0.28;
-    const made = scene.step({ dt, time, level, stage, isSeen, top, bottom });
-    if (isHere) noise = made;
-  }
-  strings.step({ dt, hand: touch, weight: noise.weight, voice: noise.voice ? { ...noise.voice, level: dictation.isListening ? level : 0 } : null });
-  if (painter.dab()) wake();
-
-  for (const { scene, top, bottom, edge } of seen) {
-    const { textures, values } = scene.picture();
-    painter.paint({
-      id: scene.id,
-      fragment: scene.fragment,
-      band: { top, bottom },
-      textures: { waves: strings.texture, words: scene.words?.name, said: saidWords.name, ...textures },
-      values: {
-        size: [width, height], ratio: painter.ratio, edge, ink: scene.ink, paper: scene.paper,
-        pitch, thin: scene.thin, filling: Math.min(460, innerHeight * 0.52), shown: scene.shown, drawn,
-        wordsAt: scene.words?.place() ?? [0, 0, 1, 1], wordsOn: scene.words?.at ? scene.wordsOn : 0,
-        saidAt: saidWords.place(), saidOn: saidWords.at ? saidOn : 0,
-        blocks: blocksOf(scene), blocksOn, ...values,
-      },
-    });
-  }
-  sound.play("mouth", { level: dictation.isListening ? level : 0, open: lips.open, wide: lips.wide });
-  pace.step(dt);
-}
-
-/* getting started */
-
-function layOut() {
-  const { clientWidth: width, clientHeight: height } = painter.canvas;
-  view = { width, height, bars: { top: topBar.offsetHeight, bottom: bottomBar.offsetHeight } };
-  pitch = clamp(width * 0.0072, 7.2, 15);
-  painter.resize({ width, height });
-  strings.resize({ width, height });
-  wake();
-}
-
-/** Works out where everything goes in a scene. Until then it doesn't get drawn. */
-function measure(scene) {
-  scene.measure({ width: view.width, height: innerHeight, bars: view.bars });
-  scene.isMeasured = true;
-}
-
-async function begin() {
-  await Promise.all([
-    document.fonts.load('900 100px "Anybody"'),
-    loadLetters(),
-    painter.load("mouth", "img/mouth.avif"),
-  ]);
-  painter.numbers("lips", edges());
-  strings = new Strings({ painter });
-  scenes = makeScenes({ painter, lips, sections });
-  painter.prepare(scenes.map(({ id, fragment }) => ({ id, fragment })));
-  pace = new Pace({ painter, onChange: layOut });
   layOut();
-  sceneOf("keys").fit();
-  // What's on the screen comes first. The rest gets worked out a frame at a time, while the lines come in.
-  const isOnScreen = ({ section }) => {
-    const { top, bottom } = section.getBoundingClientRect();
-    return bottom > 0 && top < innerHeight;
-  };
-  const later = scenes.filter((scene) => !isOnScreen(scene));
-  for (const scene of scenes.filter(isOnScreen)) measure(scene);
-  setStage("section");
-  onFrame(frame);
-  const pictures = Promise.all(["finger", "key", "ear", "hush"].map((name) => painter.load(name, `img/${name}.avif`)));
-  for (const scene of later) {
-    await new Promise(requestAnimationFrame);
-    measure(scene);
-  }
-  await pictures;
-  wake();
-  dictation.play({ while: () => here === 0 && stage !== "said" && scrollY < innerHeight * 0.3 && !isReaching(), first: 4200, gap: 9000 });
-
-  let settling = 0;
-  let was = innerWidth;
-  addEventListener("resize", () => {
+  addEventListener("resize", layOut);
+  canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); goWithout(true); });
+  canvas.addEventListener("webglcontextrestored", () => { goWithout(false); layOut(); });
+  letTouch();
+  const start = () => {
+    // The windows might be a different size now they're in the right letters.
+    size = "";
     layOut();
-    clearTimeout(settling);
-    settling = setTimeout(() => {
-      // Phones change height all the time, when their bars come and go. Only a new width moves the words.
-      if (isTouch && innerWidth === was) return;
-      was = innerWidth;
-      sceneOf("keys").fit();
-      for (const scene of scenes) measure(scene);
-      wake();
-    }, 140);
-  });
+    onFrame(frame);
+    dictation.play({ while: () => (t < 0.2 || (t > 0.95 && t < 3.72)) && !dictation.touched, first: 2600, gap: 5200 });
+  };
+  // The computer's screen is written in it, so it's worth the wait.
+  document.fonts.load('11px "Departure Mono"').then(start, start);
 }
 
-/** Tabbing to the links inside the mouth goes all the way in, so they're there to be seen. */
-function letTabsIn() {
-  const inside = $("[data-inside]");
-  inside.addEventListener("focusin", () => {
-    if (!inside.closest("[data-in]")) scrollTo({ top: root.scrollHeight, behavior: "instant" });
-  });
-}
-
-/** The page without the lines: everything's still there to read, and to click. */
-const goWithout = () => root.classList.add("no-gl");
-
-bindKeys();
-letTabsIn();
-cleanSwitch.addEventListener("click", () => setClean(cleanSwitch.getAttribute("aria-checked") !== "true"));
+// Some things are only any use once this is running.
+for (const element of $$("[hidden]")) element.hidden = false;
+chooseKeys({ holdKey, onShow: (labels) => world?.key.show(labels.join(" ")), onChange: () => sound.play("click") });
 copyOnClick({ button: $("[data-copy]"), text: defined($("[data-command]").textContent, "a command to copy") });
 sendToMacOnPhones($$("[data-download]"));
-painter.canvas.addEventListener("webglcontextlost", goWithout);
-if (painter.isSupported) begin().catch((error) => { goWithout(); throw error; });
-else goWithout();
+if (world) begin();
+else goWithout(true);

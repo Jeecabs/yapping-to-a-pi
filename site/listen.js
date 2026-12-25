@@ -5,7 +5,7 @@
 // changed. The words are samples. Nothing here opens a microphone or makes a
 // network request.
 
-export function invariant(condition, message) {
+function invariant(condition, message) {
   if (!condition) throw new Error(`Expected ${message}`);
 }
 
@@ -30,6 +30,33 @@ export const smooth = (x) => x * x * (3 - 2 * x);
 /** Frame-rate independent easing towards a target. Higher rates settle sooner. */
 export const damp = (value, target, rate, dt) => mix(value, target, 1 - Math.exp(-rate * dt));
 
+/** Something that springs towards its `target` each time it's stepped. */
+export function spring({ stiffness, damping }) {
+  const state = { value: 0, velocity: 0, target: 0 };
+  state.step = (dt) => {
+    // Two half steps keep stiff springs stable when a frame runs long.
+    for (let i = 0; i < 2; i++) {
+      const half = Math.min(dt, 0.05) / 2;
+      state.velocity += ((state.target - state.value) * stiffness - state.velocity * damping) * half;
+      state.value += state.velocity * half;
+    }
+    return state.value;
+  };
+  return state;
+}
+
+/** Repeatable noise, so a layout made with it looks the same on every visit. */
+export function seeded(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 /* one animation loop for the page */
 
 const frameListeners = new Set();
@@ -47,16 +74,71 @@ export function onFrame(listener) {
   frameListeners.add(listener);
 }
 
-/** How far a tall section has scrolled through its sticky stage, 0 to 1. */
-export function through(section) {
-  const box = section.getBoundingClientRect();
-  return clamp(-box.top / Math.max(1, box.height - innerHeight));
+/* scroll, read once a frame and never hijacked */
+
+/** How much of a tall section's share of the timeline goes on scrolling through it. The rest is it scrolling away. */
+const INSIDE = 0.7;
+
+/**
+ * Turns the page's sections into one timeline: 0 at the first section's top,
+ * 1 at the second's, and so on, whatever height each one is.
+ */
+export class Timeline {
+  constructor(sections) {
+    this.sections = sections;
+    this.eased = 0;
+    this.measure();
+    new ResizeObserver(() => this.measure()).observe(document.body);
+    addEventListener("resize", () => this.measure());
+  }
+
+  measure() {
+    this.boxes = this.sections.map((section) => {
+      const box = section.getBoundingClientRect();
+      return { top: box.top + scrollY, height: box.height };
+    });
+    this.screen = innerHeight;
+  }
+
+  at(y) {
+    const index = Math.max(0, this.boxes.findLastIndex(({ top }) => top <= y + 1));
+    const { top, height } = this.boxes[index];
+    const travelled = clamp(y - top, 0, height);
+    const spare = height - this.screen;
+    if (spare < this.screen * 0.2) return index + travelled / height;
+    if (travelled <= spare) return index + INSIDE * travelled / spare;
+    return index + INSIDE + (1 - INSIDE) * (travelled - spare) / this.screen;
+  }
+
+  read(dt) {
+    const position = this.at(scrollY);
+    // A jump link or a reload lands in place instead of flying past everything.
+    if (reduceMotion || Math.abs(position - this.eased) > 2.5) this.eased = position;
+    this.eased = damp(this.eased, position, 8, dt);
+    return this.eased;
+  }
 }
 
 /* the dictation */
 
+/** Loudness that rises and falls like someone talking, for when nobody is. */
+export class Babble {
+  constructor() { this.level = 0; this.envelope = 0; this.wait = 0; }
+
+  step(dt, isTalking) {
+    this.wait -= dt;
+    if (isTalking && this.wait <= 0) {
+      this.envelope = 0.4 + Math.random() * 0.6;
+      this.wait = Math.random() < 0.16 ? 0.42 + Math.random() * 0.3 : 0.1 + Math.random() * 0.12;
+    }
+    this.envelope *= Math.exp(-7.5 * dt);
+    this.level = damp(this.level, isTalking ? this.envelope : 0, 26, dt);
+    return this.level;
+  }
+}
+
 // [brackets] mark what the cleanup takes out.
-const SAMPLES = [
+export const SAMPLES = [
   { raw: "[um] hey running ten minutes late [uh] start without me", clean: "Hey, running ten minutes late. Start without me." },
   { raw: "[ok so] can we move thursday to friday [like] the dentist happened", clean: "Can we move Thursday to Friday? The dentist happened." },
   { raw: "remind me to [um] actually reply to mum [you know] today", clean: "Remind me to actually reply to Mum today." },
@@ -152,7 +234,7 @@ export class Dictation extends EventTarget {
     this.dispatchEvent(new CustomEvent("words", { detail: { tokens: this.tokens } }));
     this.setState("finishing");
     this.later(() => {
-      this.dispatchEvent(new CustomEvent("final", { detail: { text: this.clean } }));
+      this.dispatchEvent(new CustomEvent("final", { detail: { text: this.clean, tokens: this.tokens } }));
       this.setState("idle");
     }, FINISH_AFTER);
   }
@@ -222,14 +304,14 @@ const KEY_LABELS = {
   Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
 };
 
-export function keyLabel(code) {
+function keyLabel(code) {
   if (KEY_LABELS[code]) return KEY_LABELS[code];
   if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
   if (/^Digit\d$/.test(code)) return code.slice(5);
   return code.replace(/^Numpad/, "num ").toLowerCase();
 }
 
-export const isModifier = (code) => code in MODIFIERS;
+const isModifier = (code) => code in MODIFIERS;
 export const comboLabels = (binding) => [...binding.mods.map((mod) => MODIFIER_LABELS[mod]), keyLabel(binding.code)];
 
 const heldModifiers = (event) =>
@@ -375,7 +457,7 @@ export function recordKeys({ onChange, onDone }) {
 
   addEventListener("keydown", down, true);
   addEventListener("keyup", up, true);
-  setTimeout(() => addEventListener("pointerdown", away, true));
+  addEventListener("pointerdown", away, true);
   return () => stop(null);
 }
 

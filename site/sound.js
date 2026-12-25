@@ -1,69 +1,78 @@
-// What the strings sound like, and a mouth made of two filters and a buzz.
+// What a one-bit computer sounds like: square waves, clicks and a bit of hiss.
 
 import { clamp, noiseBuffer } from "./listen.js";
 
-/** Notes that get along with each other, from the bottom of the page to the top. */
-const SCALE = [98, 110, 130.8, 146.8, 164.8, 196, 220, 261.6, 293.7, 329.6, 392, 440, 523.3, 587.3, 659.3];
+/** Notes for each vowel, so words come out as little tunes. */
+const NOTES = { a: 220, e: 330, i: 440, o: 196, u: 165, y: 392 };
 
-export function buildVoice({ context, out }) {
+export function buildMachine({ context, out }) {
   const noise = noiseBuffer(context, 1);
   const now = () => context.currentTime;
 
-  // A voice box: a low buzz, and the two resonances that make a vowel.
-  const buzz = new OscillatorNode(context, { type: "sawtooth", frequency: 118 });
-  const throat = new GainNode(context, { gain: 0 });
-  buzz.connect(throat);
-  const vowels = [[420, 0.5], [1100, 0.34]].map(([frequency, gain]) => {
-    const filter = new BiquadFilterNode(context, { type: "bandpass", frequency, Q: 7 });
-    throat.connect(filter).connect(new GainNode(context, { gain })).connect(out);
-    return filter;
-  });
-  buzz.start();
-
-  function pluck({ at = 0.5, force = 0.5 } = {}) {
-    const frequency = SCALE[clamp(Math.floor((1 - at) * SCALE.length), 0, SCALE.length - 1)];
+  function beep({ from, to = from, seconds, loud = 0.05, delay = 0, type = "square" }) {
+    const at = now() + delay;
+    const tone = new OscillatorNode(context, { type, frequency: from });
     const gain = new GainNode(context, { gain: 0 });
-    const tone = new BiquadFilterNode(context, { type: "lowpass", frequency: 2600, Q: 0.6 });
-    gain.gain.setValueAtTime(0, now());
-    gain.gain.linearRampToValueAtTime(0.13 * force, now() + 0.004);
-    gain.gain.exponentialRampToValueAtTime(0.0005, now() + 0.9);
-    tone.frequency.setTargetAtTime(380, now(), 0.12);
-    for (const [type, detune] of [["triangle", 0], ["sawtooth", 5]]) {
-      const string = new OscillatorNode(context, { type, frequency, detune });
-      string.connect(tone);
-      string.start();
-      string.stop(now() + 1);
-    }
+    tone.frequency.setValueAtTime(from, at);
+    tone.frequency.exponentialRampToValueAtTime(to, at + seconds);
+    gain.gain.setValueAtTime(loud, at);
+    gain.gain.setValueAtTime(loud, at + seconds * 0.7);
+    gain.gain.linearRampToValueAtTime(0, at + seconds);
     tone.connect(gain).connect(out);
+    tone.start(at);
+    tone.stop(at + seconds + 0.02);
   }
 
-  /** Air moving across the strings, up or down. */
-  function brush({ from, to, seconds, loud }) {
+  function hiss({ seconds, loud = 0.2, delay = 0, tone = 2400, sharp = 0.8, type = "bandpass" }) {
+    const at = now() + delay;
     const source = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
-    const filter = new BiquadFilterNode(context, { type: "bandpass", frequency: from, Q: 1.6 });
+    const filter = new BiquadFilterNode(context, { type, frequency: tone, Q: sharp });
     const gain = new GainNode(context, { gain: 0 });
-    filter.frequency.exponentialRampToValueAtTime(to, now() + seconds);
-    gain.gain.linearRampToValueAtTime(loud, now() + seconds * 0.25);
-    gain.gain.linearRampToValueAtTime(0, now() + seconds);
+    gain.gain.setValueAtTime(loud, at);
+    gain.gain.exponentialRampToValueAtTime(0.0004, at + seconds);
+    source.connect(filter).connect(gain).connect(out);
+    source.start(at, Math.random() * 0.8);
+    source.stop(at + seconds + 0.02);
+  }
+
+  // Always there, very quietly: the room the page is in, and a bit of hiss when it's a mess.
+  const loop = ({ type, frequency, Q = 0.7 }) => {
+    const source = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
+    const filter = new BiquadFilterNode(context, { type, frequency, Q });
+    const gain = new GainNode(context, { gain: 0 });
     source.connect(filter).connect(gain).connect(out);
     source.start();
-    source.stop(now() + seconds + 0.05);
-  }
+    return gain.gain;
+  };
+  const air = loop({ type: "lowpass", frequency: 220 });
+  const still = loop({ type: "highpass", frequency: 3000 });
+  const inside = loop({ type: "bandpass", frequency: 640, Q: 1.4 });
 
   return {
-    pluck,
-    mouth({ level, open, wide }) {
-      const time = now();
-      throat.gain.setTargetAtTime(level * 0.42, time, 0.018);
-      buzz.frequency.setTargetAtTime(104 + level * 34, time, 0.05);
-      vowels[0].frequency.setTargetAtTime(280 + open * 560, time, 0.02);
-      vowels[1].frequency.setTargetAtTime(700 + (wide - 0.6) * 2300, time, 0.02);
+    hum({ t, door, mess }) {
+      air.setTargetAtTime(0.05, now(), 0.4);
+      still.setTargetAtTime(mess * 0.035, now(), 0.06);
+      const near = clamp(1 - Math.abs(t - 5.2) * 2.2);
+      inside.setTargetAtTime(near * (0.01 + door * 0.16), now(), 0.04);
     },
-    snap() {
-      brush({ from: 2400, to: 240, seconds: 0.13, loud: 0.3 });
-      [0.86, 0.6, 0.34].forEach((at, i) => setTimeout(() => pluck({ at, force: 0.75 }), i * 26));
+    babble({ word }) {
+      const vowels = [...word.toLowerCase()].filter((letter) => NOTES[letter]).slice(0, 3);
+      vowels.forEach((letter, i) => beep({ from: NOTES[letter] * 0.94, to: NOTES[letter] * 1.05, seconds: 0.07, delay: i * 0.085, loud: 0.045 }));
+      hiss({ seconds: 0.03, loud: 0.06, tone: 4200 });
     },
-    comb() { brush({ from: 500, to: 4200, seconds: 0.95, loud: 0.12 }); },
-    tangle() { brush({ from: 3600, to: 420, seconds: 0.7, loud: 0.1 }); },
+    down() { hiss({ seconds: 0.05, loud: 0.5, tone: 900 }); beep({ from: 180, to: 90, seconds: 0.06, loud: 0.08 }); },
+    up() { hiss({ seconds: 0.04, loud: 0.35, tone: 1700 }); beep({ from: 520, seconds: 0.05, loud: 0.04, delay: 0.03 }); beep({ from: 780, seconds: 0.08, loud: 0.04, delay: 0.09 }); },
+    land() { for (let i = 0; i < 7; i++) beep({ from: 130 + i * 24, to: 60, seconds: 0.09, loud: 0.05, delay: 0.1 + i * 0.05, type: "triangle" }); },
+    open() { [0, 1, 2, 3].forEach((i) => beep({ from: 300 * 1.25 ** i, seconds: 0.022, loud: 0.03, delay: i * 0.045 })); },
+    print() { for (let i = 0; i < 18; i++) hiss({ seconds: 0.035, loud: 0.12, tone: 1500 + (i % 3) * 600, delay: i * 0.058, sharp: 3 }); },
+    click() { hiss({ seconds: 0.03, loud: 0.5, tone: 2600 }); beep({ from: 660, seconds: 0.04, loud: 0.04 }); },
+    stomp({ isOn }) {
+      hiss({ seconds: 0.07, loud: 0.7, tone: 420 });
+      beep({ from: isOn ? 330 : 440, to: isOn ? 660 : 165, seconds: 0.12, loud: 0.05, delay: 0.03 });
+    },
+    disk() {
+      hiss({ seconds: 0.09, loud: 0.7, tone: 520, delay: 0.12 });
+      for (let i = 0; i < 9; i++) beep({ from: 92 + (i % 2) * 22, seconds: 0.035, loud: 0.06, delay: 0.34 + i * 0.07 });
+    },
   };
 }
