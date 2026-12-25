@@ -1,595 +1,365 @@
-document.documentElement.classList.add("js");
+// One set of lines, and somebody talking at them.
 
-const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-const $ = (selector, root = document) => root.querySelector(selector);
-const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+import {
+  $, $$, Dictation, HoldKey, Sound, clamp, comboLabels, copyOnClick, damp, defined, isModifier, isTouch, keyLabel,
+  onFrame, recordKeys, reduceMotion, sendToMacOnPhones,
+} from "./listen.js";
+import { Pace, Painter } from "./gl.js";
+import { loadLetters } from "./letters.js";
+import { Lips, edges } from "./lips.js";
+import { Words, makeScenes } from "./scenes.js";
+import { buildVoice } from "./sound.js";
+import { Strings } from "./strings.js";
 
-/* menubar clock */
+const root = document.documentElement;
+const painter = new Painter({ canvas: $("[data-lines]") });
+const sound = new Sound({ build: buildVoice });
+sound.attach($("[data-sound]"));
 
-const clock = $("[data-clock]");
-function tickClock() {
-  const now = new Date();
-  clock.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+const dictation = new Dictation();
+const holdKey = new HoldKey({ dictation });
+holdKey.attach($("[data-hold]"));
+
+const [topBar, bottomBar] = [$("[data-top]"), $("[data-hold]")];
+const lips = new Lips();
+const sections = $$("[data-beat]");
+
+/* what's going on */
+
+let stage = "section";
+let scenes = [];
+let strings = null;
+let pace = null;
+/** The screen, in CSS pixels, under a phone's toolbars too. */
+let view = { width: innerWidth, height: innerHeight, bars: { top: 0, bottom: 0 } };
+let pitch = 10;
+let here = 0;
+let awakeUntil = 0;
+
+const setStage = (name) => { stage = name; root.dataset.stage = name; wake(); };
+/** Nothing gets drawn while nothing moves. This keeps it drawing for a moment. */
+function wake(seconds = 3) { awakeUntil = Math.max(awakeUntil, performance.now() / 1000 + seconds); }
+const sceneOf = (id) => defined(scenes.find(({ section }) => section.id === id), `a scene for ${id}`);
+
+/* talking, and letting go */
+
+const said = $("[data-said]");
+const typed = $("[data-typed]");
+const heard = $("[data-heard]");
+const saidWords = new Words({ painter, name: "said", element: said });
+let saidOn = 0;
+let saidAt = 0;
+let backAgain = 0;
+
+/** Sets the words as big as the screen allows, ready for the lines to draw. */
+function prepare(text) {
+  said.textContent = text;
+  said.style.fontSize = "";
+  for (let size = parseFloat(getComputedStyle(said).fontSize); size > 14; size *= 0.95) {
+    said.style.fontSize = `${size}px`;
+    if (said.scrollHeight <= said.clientHeight + 1 && said.scrollWidth <= said.clientWidth + 1) break;
+  }
+  saidWords.measure();
 }
-tickClock();
-setInterval(tickClock, 10_000);
 
-/* staggered entrance order */
+function backToSection() {
+  clearTimeout(backAgain);
+  setStage("section");
+}
 
-$$(".desk .win, .desk .sticker, .desk .pill").forEach((el, i) => el.style.setProperty("--i", i));
+dictation.addEventListener("state", ({ detail: { state } }) => {
+  if (state !== "listening") return;
+  clearTimeout(backAgain);
+  root.toggleAttribute("data-auto", dictation.auto);
+  setStage("talking");
+  heard.textContent = "";
+  // What it'll be is already known, so the letters can be worked out while nobody's waiting for them.
+  setTimeout(() => prepare(dictation.clean), 90);
+});
 
-/* draggable windows */
+dictation.addEventListener("words", ({ detail: { tokens } }) => {
+  const words = document.createElement("bdi");
+  words.append(...tokens.flatMap(({ word, filler }) => [filler ? Object.assign(document.createElement("i"), { textContent: word }) : word, " "]));
+  heard.replaceChildren(words);
+  if (dictation.isListening) lips.say(defined(tokens.at(-1), "a word that was just heard").word);
+});
 
-let topZ = 10;
-for (const win of $$("[data-win]")) {
-  const handle = $("[data-drag]", win);
-  let start = null;
+dictation.addEventListener("cancelled", backToSection);
 
-  win.addEventListener("pointerdown", () => { win.style.zIndex = ++topZ; });
+dictation.addEventListener("final", ({ detail: { text } }) => {
+  if (said.textContent !== text) prepare(text);
+  typed.textContent = text;
+  saidAt = scrollY;
+  strings?.hush(0.4);
+  setStage("said");
+  sound.play("snap");
+  backAgain = setTimeout(backToSection, 4200);
+});
 
-  handle.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || matchMedia("(max-width: 980px)").matches) return;
-    handle.setPointerCapture(event.pointerId);
-    start = {
-      id: event.pointerId,
-      px: event.clientX,
-      py: event.clientY,
-      x: parseFloat(win.style.getPropertyValue("--x")) || 0,
-      y: parseFloat(win.style.getPropertyValue("--y")) || 0,
+/** The demo gives way as soon as somebody goes for a link that's under it. */
+const isReaching = () => [topBar, $(".pitch")].some((element) => element.matches(":hover, :focus-within"));
+
+/* cleanup */
+
+const cleanSwitch = $("[data-clean]");
+let hasCombed = false;
+
+function setClean(isTidy) {
+  hasCombed = true;
+  if (painter.isSupported) sceneOf("clean").isTidy = isTidy;
+  cleanSwitch.setAttribute("aria-checked", String(isTidy));
+  $("[data-messy]").setAttribute("aria-hidden", String(isTidy));
+  $("[data-tidy]").setAttribute("aria-hidden", String(!isTidy));
+  sound.play(isTidy ? "comb" : "tangle");
+  wake();
+}
+
+/* choosing keys */
+
+const DEFAULTS = { fn: ["fn"], "fn+space": ["fn", "space"], "control+fn": ["control", "fn"], esc: ["esc"] };
+let stopRecording = null;
+
+function shout(labels) {
+  if (!painter.isSupported) return;
+  sceneOf("keys").show(labels.join("\n").replaceAll(" ", "\n"));
+  sound.play("pluck", { at: 0.2 + Math.random() * 0.6, force: 1 });
+  wake();
+}
+
+function bindKeys() {
+  for (const button of $$("[data-bind]")) {
+    const name = button.getAttribute("aria-label");
+    const show = (labels) => {
+      button.replaceChildren(...labels.map((label) => Object.assign(document.createElement("b"), { textContent: label })));
+      button.setAttribute("aria-label", `${name}: ${labels.join(" and ")}. change it`);
     };
-  });
-
-  handle.addEventListener("pointermove", (event) => {
-    if (!start || event.pointerId !== start.id) return;
-    win.style.setProperty("--x", `${start.x + event.clientX - start.px}px`);
-    win.style.setProperty("--y", `${start.y + event.clientY - start.py}px`);
-  });
-
-  const end = (event) => { if (start && event.pointerId === start.id) start = null; };
-  handle.addEventListener("pointerup", end);
-  handle.addEventListener("pointercancel", end);
-}
-
-/* dictation demo */
-
-// [brackets] mark words the cleanup pass removes.
-const samples = [
-  {
-    raw: "[um] so essentially what i want is [like] for us to figure out the design of the landing page, [you know,] not lame",
-    clean: "Essentially, I want us to figure out the design of the landing page. Not lame.",
-  },
-  {
-    raw: "ok [so] the bug is that the [uh] the pill doesn't remember which display it was on",
-    clean: "The bug is that the pill doesn't remember which display it was on.",
-  },
-  {
-    raw: "refactor this function so it [um] returns early instead of [like] nesting everything",
-    clean: "Refactor this function so it returns early instead of nesting everything.",
-  },
-  {
-    raw: "hey [uh] are we still on for friday, [like] i can bring the speakers",
-    clean: "Hey, are we still on for Friday? I can bring the speakers.",
-  },
-];
-
-function tokenize(raw) {
-  const tokens = [];
-  const pattern = /\[([^\]]+)\]|(\S+)/g;
-  for (const match of raw.matchAll(pattern)) {
-    if (match[1]) for (const word of match[1].split(" ")) tokens.push({ word, filler: true });
-    else tokens.push({ word: match[2], filler: false });
-  }
-  return tokens;
-}
-
-const desk = $("[data-desk]");
-const field = $("[data-field]");
-const pill = $("[data-pill]");
-const timer = $("[data-timer]");
-const stateLabel = $("[data-state-label]");
-const micState = $("[data-mic-state]");
-const hint = $("[data-hint]");
-
-const demo = {
-  state: "idle", // idle | listening | finishing
-  sampleIndex: 0,
-  tokens: [],
-  shown: 0,
-  partial: null,
-  wordTimer: 0,
-  startedAt: 0,
-  auto: true,
-  autoTimer: 0,
-};
-
-function setState(state) {
-  demo.state = state;
-  const live = state === "listening";
-  pill.toggleAttribute("data-live", live);
-  micState.toggleAttribute("data-on", live);
-  micState.textContent = live ? "listening" : "mic off";
-  stateLabel.toggleAttribute("data-live", live);
-  stateLabel.textContent = { idle: "idle", listening: "listening", finishing: "tidying" }[state];
-  dispatchEvent(new CustomEvent("listen:state", { detail: state }));
-}
-
-function renderPartial() {
-  demo.partial.replaceChildren();
-  demo.tokens.slice(0, demo.shown).forEach((token, i) => {
-    const span = document.createElement("span");
-    span.textContent = (i ? " " : "") + token.word;
-    if (token.filler) span.className = "filler";
-    demo.partial.append(span);
-  });
-  field.scrollTop = field.scrollHeight;
-}
-
-function streamNextWord() {
-  if (demo.state !== "listening") return;
-  if (demo.shown < demo.tokens.length) {
-    demo.shown += 1;
-    renderPartial();
-  }
-  demo.wordTimer = setTimeout(streamNextWord, 110 + Math.random() * 150);
-}
-
-function startDictation({ auto = false } = {}) {
-  if (!auto) stopAuto();
-  if (demo.state !== "idle") return;
-
-  const sample = samples[demo.sampleIndex % samples.length];
-  demo.sampleIndex += 1;
-  demo.tokens = tokenize(sample.raw);
-  demo.clean = sample.clean;
-  demo.shown = 0;
-  demo.startedAt = performance.now();
-
-  if (auto) field.replaceChildren();
-  const needsSpace = field.textContent.length > 0 && !/\s$/.test(field.textContent);
-  if (needsSpace) field.append(" ");
-
-  demo.partial = document.createElement("span");
-  demo.partial.className = "partial";
-  demo.partial.contentEditable = "false";
-  field.append(demo.partial);
-
-  setState("listening");
-  streamNextWord();
-}
-
-function finishDictation() {
-  if (demo.state !== "listening") return;
-  clearTimeout(demo.wordTimer);
-  setState("finishing");
-
-  // the recognizer catches up with whatever was said before release
-  demo.shown = demo.tokens.length;
-  renderPartial();
-
-  const partial = demo.partial;
-  const swapDelay = reduceMotion ? 250 : 520;
-  setTimeout(() => partial.classList.add("tidy"), 120);
-  setTimeout(() => partial.classList.add("swap"), swapDelay);
-  setTimeout(() => {
-    const committed = document.createElement("span");
-    committed.className = "fresh";
-    committed.textContent = demo.clean;
-    partial.replaceWith(committed);
-    requestAnimationFrame(() => requestAnimationFrame(() => committed.classList.add("settled")));
-    // unwrap later so the field is plain, editable text again
-    setTimeout(() => committed.replaceWith(document.createTextNode(committed.textContent)), 1000);
-    demo.partial = null;
-    setState("idle");
-    if (demo.auto) scheduleAuto(2600);
-  }, swapDelay + 200);
-}
-
-function cancelDictation() {
-  if (demo.state !== "listening") return;
-  clearTimeout(demo.wordTimer);
-  demo.partial.remove();
-  demo.partial = null;
-  setState("idle");
-}
-
-/* autoplay until someone tries it themselves */
-
-function scheduleAuto(delay) {
-  clearTimeout(demo.autoTimer);
-  demo.autoTimer = setTimeout(runAuto, delay);
-}
-
-function runAuto() {
-  if (!demo.auto || !deskVisible || demo.state !== "idle") return scheduleAuto(1500);
-  startDictation({ auto: true });
-  const tokens = demo.tokens.length;
-  setTimeout(() => demo.auto && finishDictation(), tokens * 185 + 500);
-}
-
-function stopAuto() {
-  if (!demo.auto) return;
-  demo.auto = false;
-  clearTimeout(demo.autoTimer);
-  if (demo.state === "listening") cancelDictation();
-  updateHint();
-}
-
-let deskVisible = true;
-new IntersectionObserver(([entry]) => { deskVisible = entry.isIntersecting; }, { threshold: 0.25 }).observe(desk);
-
-/* shortcuts: the keys are defaults, every one can be rebound */
-
-const MODIFIER_CODES = {
-  ControlLeft: "ctrl", ControlRight: "ctrl", AltLeft: "alt", AltRight: "alt",
-  ShiftLeft: "shift", ShiftRight: "shift", MetaLeft: "meta", MetaRight: "meta",
-};
-const MOD_LABELS = { ctrl: "control", alt: "option", shift: "shift", meta: "cmd" };
-const NAMED_KEYS = {
-  Space: "space", Escape: "esc", Enter: "return", Backspace: "delete", Tab: "tab",
-  ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",
-  ControlLeft: "control", ControlRight: "right control", AltLeft: "option", AltRight: "right option",
-  ShiftLeft: "shift", ShiftRight: "right shift", MetaLeft: "cmd", MetaRight: "right cmd",
-  Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
-  Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
-};
-
-function keyLabel(code) {
-  if (NAMED_KEYS[code]) return NAMED_KEYS[code];
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
-  if (/^Digit\d$/.test(code)) return code.slice(5);
-  return code.replace(/^Numpad/, "num ").toLowerCase().replace(/^f(\d+)$/, "F$1");
-}
-
-const comboLabels = (binding) => [...binding.mods.map((mod) => MOD_LABELS[mod]), keyLabel(binding.code)];
-const heldMods = (event) => ["ctrl", "alt", "shift", "meta"].filter((mod) => event[`${mod}Key`] && mod !== MODIFIER_CODES[event.code]);
-const matches = (binding, event) => event.code === binding.code && binding.mods.every((mod) => event[`${mod}Key`]);
-// keys that would otherwise type something into the text field
-const typesText = (binding) =>
-  !MODIFIER_CODES[binding.code] && !/^F\d+$/.test(binding.code) && binding.code !== "Escape" &&
-  binding.mods.every((mod) => mod === "shift");
-
-// browsers can't see fn, so the page starts on space until you pick something else
-const PAGE_DEFAULTS = { hold: { code: "Space", mods: [] }, cancel: { code: "Escape", mods: [] } };
-const bindings = { ...PAGE_DEFAULTS };
-
-function renderCaps(container, labels) {
-  container.replaceChildren();
-  labels.forEach((label, i) => {
-    if (i) container.append(Object.assign(document.createElement("span"), { className: "plus", textContent: "+" }));
-    const cap = document.createElement("kbd");
-    cap.className = "cap";
-    if (label === "space") cap.classList.add("cap-space");
-    else if (label.length > 3) cap.classList.add("cap-wide");
-    cap.textContent = label;
-    container.append(cap);
-  });
-}
-
-function updateHint() {
-  const hold = comboLabels(bindings.hold).join(" + ");
-  const cancel = comboLabels(bindings.cancel).join(" + ");
-  hint.innerHTML = demo.auto
-    ? `or hold <kbd>${hold}</kbd> to try it here`
-    : `hold <kbd>${hold}</kbd> to talk. <kbd>${cancel}</kbd> cancels.`;
-}
-
-const bindButtons = $$("[data-bind]");
-function renderBind(button) {
-  renderCaps(button, button.binding ? comboLabels(button.binding) : button.dataset.default.split("+"));
-  button.toggleAttribute("data-custom", Boolean(button.binding));
-  button.setAttribute("aria-label", `${button.closest(".key-row").querySelector("strong").textContent}: ${button.textContent}. click to rebind`);
-}
-
-function setBinding(button, binding) {
-  const name = button.dataset.bind;
-  button.binding = binding;
-  if (name in bindings) bindings[name] = binding ?? PAGE_DEFAULTS[name];
-  renderBind(button);
-  updateHint();
-}
-
-for (const button of bindButtons) {
-  renderBind(button);
-  const reset = Object.assign(document.createElement("button"), { type: "button", className: "bind-reset", textContent: "reset" });
-  reset.addEventListener("click", () => setBinding(button, null));
-  button.after(reset);
-  button.addEventListener("click", () => startRecording(button));
-}
-
-let recording = null;
-
-function startRecording(button) {
-  if (recording) stopRecording();
-  recording = { button, mods: new Set() };
-  button.toggleAttribute("data-recording", true);
-  button.replaceChildren(Object.assign(document.createElement("span"), { className: "bind-prompt", textContent: "press keys…" }));
-}
-
-function stopRecording(binding) {
-  const { button } = recording;
-  recording = null;
-  button.removeAttribute("data-recording");
-  if (binding) setBinding(button, binding);
-  else renderBind(button);
-}
-
-// capture phase so recording wins over the demo's own shortcuts
-addEventListener("keydown", (event) => {
-  if (!recording) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  if (event.repeat) return;
-  if (MODIFIER_CODES[event.code]) {
-    recording.mods.add(event.code);
-    renderCaps(recording.button, [...[...recording.mods].map(keyLabel), "…"]);
-    return;
-  }
-  const escapeAborts = event.code === "Escape" && !recording.mods.size && recording.button.dataset.bind !== "cancel";
-  stopRecording(escapeAborts ? null : { code: event.code, mods: heldMods(event) });
-}, true);
-
-addEventListener("keyup", (event) => {
-  if (!recording) return;
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  // a modifier on its own, like right option, is a fine hold key
-  if (recording.mods.has(event.code)) stopRecording({ code: event.code, mods: heldMods(event) });
-}, true);
-
-addEventListener("pointerdown", (event) => {
-  if (recording && !recording.button.contains(event.target)) stopRecording();
-}, true);
-
-/* demo input: the hold binding, or press and hold the pill */
-
-const isTyping = () => {
-  const el = document.activeElement;
-  return el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
-};
-
-let heldKey = null;
-addEventListener("keydown", (event) => {
-  if (demo.state === "listening" && matches(bindings.cancel, event)) {
-    event.preventDefault();
-    stopAuto();
-    cancelDictation();
-    heldKey = null;
-    return;
-  }
-  if (!deskVisible || !matches(bindings.hold, event)) return;
-  if (isTyping() && typesText(bindings.hold)) return;
-  event.preventDefault();
-  if (event.repeat || heldKey) return;
-  heldKey = event.code;
-  startDictation();
-});
-
-addEventListener("keyup", (event) => {
-  if (event.code !== heldKey) return;
-  event.preventDefault();
-  heldKey = null;
-  finishDictation();
-});
-
-addEventListener("blur", () => {
-  if (recording) stopRecording();
-  if (heldKey) { heldKey = null; finishDictation(); }
-});
-
-pill.addEventListener("pointerdown", (event) => {
-  if (event.button !== 0) return;
-  pill.setPointerCapture(event.pointerId);
-  startDictation();
-});
-for (const type of ["pointerup", "pointercancel"]) {
-  pill.addEventListener(type, () => finishDictation());
-}
-pill.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") event.preventDefault();
-});
-
-field.addEventListener("focus", stopAuto);
-
-if (reduceMotion) demo.auto = false;
-else scheduleAuto(1400);
-
-/* wordmark fills the desk edge to edge */
-
-const wordmark = $(".wordmark");
-function fitWordmark() {
-  wordmark.style.fontSize = "";
-  const size = parseFloat(getComputedStyle(wordmark).fontSize);
-  const width = wordmark.firstElementChild.getBoundingClientRect().width;
-  const pad = parseFloat(getComputedStyle(desk).paddingLeft);
-  wordmark.style.fontSize = `${size * (desk.clientWidth - pad * 2) / width}px`;
-}
-// section headlines: one line, edge to edge, on wide screens only
-function fitHeadlines() {
-  for (const el of $$("h2[data-fit]")) {
-    el.style.fontSize = "";
-    if (innerWidth <= 980) continue;
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const width = range.getBoundingClientRect().width;
-    el.style.fontSize = `${parseFloat(getComputedStyle(el).fontSize) * el.clientWidth / width}px`;
-  }
-}
-const fitAll = () => { fitWordmark(); fitHeadlines(); };
-document.fonts.ready.then(fitAll);
-addEventListener("resize", fitAll);
-
-/* copy button */
-
-const copyButton = $("[data-copy]");
-copyButton.addEventListener("click", async () => {
-  try {
-    await navigator.clipboard.writeText($("[data-copy-src]").textContent);
-    copyButton.textContent = "copied";
-  } catch {
-    copyButton.textContent = "select it";
-  }
-  setTimeout(() => { copyButton.textContent = "copy"; }, 1600);
-});
-
-/* pill waveform */
-
-const wave = $("[data-wave]");
-const waveCtx = wave.getContext("2d");
-const bars = new Array(30).fill(0);
-let lastBar = 0;
-function drawWave(t) {
-  if (t - lastBar > 55) {
-    lastBar = t;
-    bars.shift();
-    const talking = demo.state === "listening";
-    bars.push(talking ? Math.min(1, 0.15 + Math.random() * 0.85 * (0.6 + 0.4 * Math.sin(t / 180))) : 0);
-  }
-  const ratio = devicePixelRatio || 1;
-  const cw = wave.clientWidth * ratio;
-  const ch = wave.clientHeight * ratio;
-  if (wave.width !== cw) { wave.width = cw; wave.height = ch; }
-  waveCtx.clearRect(0, 0, cw, ch);
-  const step = cw / bars.length;
-  const live = demo.state === "listening";
-  waveCtx.fillStyle = live ? "#d5f66b" : "rgba(237,241,232,0.28)";
-  bars.forEach((b, i) => {
-    const h = Math.max(2 * ratio, b * ch);
-    const bw = Math.max(2 * ratio, step * 0.45);
-    waveCtx.beginPath();
-    waveCtx.roundRect(i * step + (step - bw) / 2, (ch - h) / 2, bw, h, bw / 2);
-    waveCtx.fill();
-  });
-  const elapsed = live ? Math.max(0, t - demo.startedAt) / 1000 : 0;
-  timer.textContent = `${Math.floor(elapsed / 60)}:${String(Math.floor(elapsed % 60)).padStart(2, "0")}`;
-}
-
-function frame(t) {
-  if (deskVisible) drawWave(t);
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
-
-/* signal chain: one spoken sentence through each pass */
-
-const chain = $("[data-chain]");
-const output = $("[data-output]");
-const outputTarget = $("[data-output-target]");
-const passes = { cleanup: false, dictionary: false, style: false, shorter: false };
-let appStyle = "slack";
-
-// {sb} and {nx} are the words the dictionary fixes
-const SAID = "[um] [so] the bug is in the {sb} client [uh] can you make the {nx} route return early instead of nesting everything";
-const CLEAN = {
-  plain: "The bug is in the {sb} client. Can you make the {nx} route return early instead of nesting everything?",
-  notes: "The bug is in the {sb} client. Make the {nx} route return early instead of nesting everything.",
-  slack: "bug's in the {sb} client, can you make the {nx} route return early instead of nesting everything?",
-  mail: "Hi, the bug is in the {sb} client. Could you update the {nx} route to return early rather than nesting everything? Thanks.",
-};
-const SHORT = {
-  plain: "Bug's in the {sb} client. Make the {nx} route return early.",
-  notes: "Bug in the {sb} client. {nx} route should return early.",
-  slack: "bug's in the {sb} client, make the {nx} route return early?",
-  mail: "Hi, the bug is in the {sb} client. Could the {nx} route return early? Thanks.",
-};
-
-function chainText() {
-  const words = passes.dictionary ? { sb: "Supabase", nx: "Next.js" } : { sb: "super base", nx: "next js" };
-  const style = passes.style && passes.cleanup ? appStyle : "plain";
-  let text;
-  if (!passes.cleanup) text = passes.shorter ? SHORT.plain.toLowerCase().replace(/[.?]/g, "") : SAID;
-  else text = (passes.shorter ? SHORT : CLEAN)[style];
-  return text.replace(/\{(\w+)\}/g, (_, key) => words[key]);
-}
-
-// word-level diff against the previous render so changes flash lime
-let previousWords = [];
-function renderChain() {
-  const words = chainText().split(" ");
-  const old = new Set(previousWords.map((w) => w.replace(/[[\]]/g, "")));
-  output.replaceChildren();
-  words.forEach((word, i) => {
-    const filler = /^\[.*\]$/.test(word);
-    const text = word.replace(/[[\]]/g, "");
-    const span = document.createElement("span");
-    span.textContent = text;
-    if (filler) span.className = "filler";
-    else if (previousWords.length && !old.has(text)) span.className = "changed";
-    output.append(span, i < words.length - 1 ? " " : "");
-  });
-  previousWords = words;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    for (const el of $$(".changed", output)) el.classList.add("settled");
-  }));
-
-  const anyOn = Object.values(passes).some(Boolean);
-  chain.classList.toggle("is-on", anyOn);
-  outputTarget.textContent = !anyOn ? "as said" : passes.style && passes.cleanup ? `in ${appStyle}` : "cleaned up";
-}
-
-for (const stomp of $$(".stomp", chain)) {
-  stomp.addEventListener("click", () => {
-    const name = stomp.dataset.pass;
-    passes[name] = !passes[name];
-    stomp.setAttribute("aria-pressed", passes[name]);
-    stomp.closest(".pedal").toggleAttribute("data-on", passes[name]);
-    autoChain.cancel();
-    renderChain();
-  });
-}
-
-const styleButtons = $$("[data-style]", chain);
-function setStyle(name) {
-  appStyle = name;
-  for (const b of styleButtons) b.setAttribute("aria-checked", b.dataset.style === name);
-}
-for (const b of styleButtons) {
-  b.addEventListener("click", () => {
-    setStyle(b.dataset.style);
-    if (!passes.style) $('[data-pass="style"]', chain).click();
-    else renderChain();
-  });
-}
-setStyle(appStyle);
-
-// the first time the board scrolls into view, stomp the pedals on one by one
-const autoChain = {
-  timers: [],
-  cancel() { this.timers.forEach(clearTimeout); this.timers = []; },
-};
-function stompAll(delay) {
-  ["cleanup", "dictionary", "style", "shorter"].forEach((name, i) => {
-    autoChain.timers.push(setTimeout(() => {
-      const stomp = $(`[data-pass="${name}"]`, chain);
-      if (!passes[name]) {
-        passes[name] = true;
-        stomp.setAttribute("aria-pressed", "true");
-        stomp.closest(".pedal").toggleAttribute("data-on", true);
-        renderChain();
-      }
-    }, delay * (i + 1)));
-  });
-}
-
-renderChain();
-if (reduceMotion) {
-  stompAll(0);
-} else {
-  const once = new IntersectionObserver(([entry]) => {
-    if (!entry.isIntersecting) return;
-    once.disconnect();
-    stompAll(900);
-  }, { threshold: 0.6 });
-  once.observe($(".board", chain));
-}
-
-/* on a phone a dmg is useless: hand the page to the share sheet (AirDrop to your mac) */
-
-if (matchMedia("(hover: none)").matches && navigator.share) {
-  for (const link of $$("[data-download]")) {
-    link.textContent = "send it to your mac";
-    link.addEventListener("click", (event) => {
-      event.preventDefault();
-      navigator.share({ title: "computer, listen", text: "on-device dictation for macOS", url: location.origin + location.pathname }).catch(() => {});
+    let labels = defined(DEFAULTS[button.dataset.default], "a default shortcut");
+    show(labels);
+    button.addEventListener("click", () => {
+      stopRecording?.();
+      button.dataset.listening = "";
+      show(["any key"]);
+      shout(labels);
+      stopRecording = recordKeys({
+        onChange: (held) => { show(held); shout(held); },
+        onDone: (binding) => {
+          stopRecording = null;
+          delete button.dataset.listening;
+          if (binding) {
+            labels = comboLabels(binding);
+            if (button.dataset.bind === "hold") {
+              holdKey.hold = binding;
+              for (const label of $$("[data-hold-label]")) label.textContent = labels.join(" ");
+            }
+            if (button.dataset.bind === "cancel") holdKey.cancel = binding;
+            shout(labels);
+          }
+          show(labels);
+        },
+      });
     });
   }
 }
+
+// Down here any key gets shouted, just because it can.
+const MOVES_THE_PAGE = /^(Tab|Space|Enter|Arrow|Page|Home|End|Escape)/;
+addEventListener("keydown", (event) => {
+  if (sections[here]?.id !== "keys" || stage !== "section" || stopRecording || event.repeat || event.metaKey || event.ctrlKey) return;
+  if (MOVES_THE_PAGE.test(event.code) || event.code === holdKey.hold.code) return;
+  shout([isModifier(event.code) ? keyLabel(event.code).replace("right ", "") : keyLabel(event.code)]);
+});
+
+/* a hand on the strings */
+
+const pointer = { at: null, last: null, line: 0, pluckedAt: 0 };
+addEventListener("pointermove", (event) => { pointer.at = [event.clientX, event.clientY]; }, { passive: true });
+for (const name of ["pointerleave", "pointercancel"]) root.addEventListener(name, () => { pointer.at = null; pointer.last = null; });
+
+/** What the pointer did to the strings since the last frame. */
+function hand(time) {
+  const { at, last } = pointer;
+  pointer.last = at;
+  if (!at || !last || reduceMotion) return null;
+  const [across, down] = [at[0] - last[0], at[1] - last[1]];
+  const far = Math.hypot(across, down);
+  if (far < 1) return null;
+  const line = Math.floor(at[1] / pitch);
+  if (line !== pointer.line && time - pointer.pluckedAt > 0.045) {
+    pointer.line = line;
+    pointer.pluckedAt = time;
+    sound.play("pluck", { at: at[1] / view.height, force: clamp(far / 60, 0.1, 0.7) });
+  }
+  return { from: last, to: at, along: clamp(down, -60, 60) * 0.075, apart: Math.min(far, 60) * 0.05, reach: isTouch ? 30 : 38 };
+}
+
+/* the loop */
+
+const browserBar = $("meta[name='theme-color']");
+
+/** Dresses one of the bars in the colours of whatever's behind it. Safari's own bar matches the top one. */
+function dress(bar, scene) {
+  if (bar.dataset.on === scene.section.id) return;
+  bar.dataset.on = scene.section.id;
+  const style = getComputedStyle(scene.section);
+  for (const name of ["--ink", "--paper"]) bar.style.setProperty(name, style.getPropertyValue(name));
+  if (bar === topBar) browserBar.setAttribute("content", style.getPropertyValue("--ink").trim());
+}
+
+/** The solid blocks on the screen: the middle of each, and half its size. */
+function blocksOf(scene) {
+  const blocks = new Float32Array(8 * 4);
+  scene.blocks.slice(0, 8).forEach((element, i) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    blocks.set([left + width / 2, top + height / 2, width / 2, height / 2], i * 4);
+  });
+  return blocks;
+}
+
+let blocksOn = 1;
+let scrolledTo = -1;
+let arrivedAt = 0;
+/** How far across the screen the lines have got, the first time. They start at different times, so it takes a bit more than 1. */
+let drawn = reduceMotion ? 2 : 0;
+const FAR = 1e5;
+
+function frame({ time, dt }) {
+  const touch = hand(time);
+  if (touch || scrollY !== scrolledTo || stage !== "section" || scenes[here].isRestless) wake();
+  if (time > awakeUntil) return;
+  scrolledTo = scrollY;
+  drawn = Math.min(2, drawn + dt * 1.7);
+
+  const boxes = sections.map((section) => section.getBoundingClientRect());
+  const { width, height, bars } = view;
+  const at = (y) => Math.max(0, boxes.findLastIndex(({ top }) => top <= y));
+  const now = at(innerHeight * 0.5);
+  if (now !== here) { here = now; arrivedAt = time; }
+  dress(topBar, scenes[at(bars.top * 0.5)]);
+  dress(bottomBar, scenes[at(innerHeight - bars.bottom * 0.5)]);
+
+  if (stage === "said" && (Math.abs(scrollY - saidAt) > innerHeight * 0.4 || (dictation.auto && isReaching()))) backToSection();
+  if (sections[here].id === "clean" && !hasCombed && stage === "section" && time - arrivedAt > 2.6) setClean(true);
+
+  const { level } = dictation;
+  lips.step({ dt, isTalking: dictation.isListening, level });
+  saidOn = reduceMotion ? Number(stage === "said") : damp(saidOn, stage === "said" ? 1 : 0, stage === "said" ? 15 : 9, dt);
+  blocksOn = reduceMotion ? Number(stage === "section") : damp(blocksOn, stage === "section" ? 1 : 0, 14, dt);
+
+  const seen = scenes.map((scene, i) => {
+    const { top, bottom } = boxes[i];
+    // Nothing turns into the first one, and the last one doesn't turn into anything.
+    const edge = [i === 0 ? -FAR : top, i === scenes.length - 1 ? FAR : bottom];
+    return { scene, top, bottom, edge, isHere: i === here };
+  }).filter(({ scene, top, bottom }) => scene.isMeasured && bottom > 0 && top < height);
+  let noise = {};
+  for (const { scene, top, bottom, isHere } of seen) {
+    const isSeen = drawn > 0.95 && top < innerHeight * 0.72 && bottom > innerHeight * 0.28;
+    const made = scene.step({ dt, time, level, stage, isSeen, top, bottom });
+    if (isHere) noise = made;
+  }
+  strings.step({ dt, hand: touch, weight: noise.weight, voice: noise.voice ? { ...noise.voice, level: dictation.isListening ? level : 0 } : null });
+  if (painter.dab()) wake();
+
+  for (const { scene, top, bottom, edge } of seen) {
+    const { textures, values } = scene.picture();
+    painter.paint({
+      id: scene.id,
+      fragment: scene.fragment,
+      band: { top, bottom },
+      textures: { waves: strings.texture, words: scene.words?.name, said: saidWords.name, ...textures },
+      values: {
+        size: [width, height], ratio: painter.ratio, edge, ink: scene.ink, paper: scene.paper,
+        pitch, thin: scene.thin, filling: Math.min(460, innerHeight * 0.52), shown: scene.shown, drawn,
+        wordsAt: scene.words?.place() ?? [0, 0, 1, 1], wordsOn: scene.words?.at ? scene.wordsOn : 0,
+        saidAt: saidWords.place(), saidOn: saidWords.at ? saidOn : 0,
+        blocks: blocksOf(scene), blocksOn, ...values,
+      },
+    });
+  }
+  sound.play("mouth", { level: dictation.isListening ? level : 0, open: lips.open, wide: lips.wide });
+  pace.step(dt);
+}
+
+/* getting started */
+
+function layOut() {
+  const { clientWidth: width, clientHeight: height } = painter.canvas;
+  view = { width, height, bars: { top: topBar.offsetHeight, bottom: bottomBar.offsetHeight } };
+  pitch = clamp(width * 0.0072, 7.2, 15);
+  painter.resize({ width, height });
+  strings.resize({ width, height });
+  wake();
+}
+
+/** Works out where everything goes in a scene. Until then it doesn't get drawn. */
+function measure(scene) {
+  scene.measure({ width: view.width, height: innerHeight, bars: view.bars });
+  scene.isMeasured = true;
+}
+
+async function begin() {
+  await Promise.all([
+    document.fonts.load('900 100px "Anybody"'),
+    loadLetters(),
+    painter.load("mouth", "img/mouth.avif"),
+  ]);
+  painter.numbers("lips", edges());
+  strings = new Strings({ painter });
+  scenes = makeScenes({ painter, lips, sections });
+  painter.prepare(scenes.map(({ id, fragment }) => ({ id, fragment })));
+  pace = new Pace({ painter, onChange: layOut });
+  layOut();
+  sceneOf("keys").fit();
+  // What's on the screen comes first. The rest gets worked out a frame at a time, while the lines come in.
+  const isOnScreen = ({ section }) => {
+    const { top, bottom } = section.getBoundingClientRect();
+    return bottom > 0 && top < innerHeight;
+  };
+  const later = scenes.filter((scene) => !isOnScreen(scene));
+  for (const scene of scenes.filter(isOnScreen)) measure(scene);
+  setStage("section");
+  onFrame(frame);
+  const pictures = Promise.all(["finger", "key", "ear", "hush"].map((name) => painter.load(name, `img/${name}.avif`)));
+  for (const scene of later) {
+    await new Promise(requestAnimationFrame);
+    measure(scene);
+  }
+  await pictures;
+  wake();
+  dictation.play({ while: () => here === 0 && stage !== "said" && scrollY < innerHeight * 0.3 && !isReaching(), first: 4200, gap: 9000 });
+
+  let settling = 0;
+  let was = innerWidth;
+  addEventListener("resize", () => {
+    layOut();
+    clearTimeout(settling);
+    settling = setTimeout(() => {
+      // Phones change height all the time, when their bars come and go. Only a new width moves the words.
+      if (isTouch && innerWidth === was) return;
+      was = innerWidth;
+      sceneOf("keys").fit();
+      for (const scene of scenes) measure(scene);
+      wake();
+    }, 140);
+  });
+}
+
+/** Tabbing to the links inside the mouth goes all the way in, so they're there to be seen. */
+function letTabsIn() {
+  const inside = $("[data-inside]");
+  inside.addEventListener("focusin", () => {
+    if (!inside.closest("[data-in]")) scrollTo({ top: root.scrollHeight, behavior: "instant" });
+  });
+}
+
+/** The page without the lines: everything's still there to read, and to click. */
+const goWithout = () => root.classList.add("no-gl");
+
+bindKeys();
+letTabsIn();
+cleanSwitch.addEventListener("click", () => setClean(cleanSwitch.getAttribute("aria-checked") !== "true"));
+copyOnClick({ button: $("[data-copy]"), text: defined($("[data-command]").textContent, "a command to copy") });
+sendToMacOnPhones($$("[data-download]"));
+painter.canvas.addEventListener("webglcontextlost", goWithout);
+if (painter.isSupported) begin().catch((error) => { goWithout(); throw error; });
+else goWithout();

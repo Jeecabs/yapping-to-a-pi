@@ -1,249 +1,146 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="no-gl">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>computer, listen</title>
-  <meta name="description" content="you talk. your mac types. on-device dictation for macOS, plus a pi extension. audio is never saved.">
-  <meta name="theme-color" content="#171B17">
+  <title>computer, listen: talk and your mac types</title>
+  <meta name="description" content="hold a key, talk, let go. your mac types what you said. on-device dictation for macOS, free and open source.">
+  <link rel="canonical" href="https://computerlisten.com/">
+  <meta name="theme-color" content="#171b17">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://computerlisten.com/">
+  <meta property="og:title" content="computer, listen">
+  <meta property="og:description" content="hold a key, talk, let go. your mac types what you said.">
+  <meta property="og:image" content="https://computerlisten.com/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="a mouth drawn in black lines on lime, over the words: say it out loud">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="img/icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..900&display=swap">
-  <link rel="preload" href="fonts/DepartureMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="apple-touch-icon" href="img/icon.png">
+  <script>
+    // Without scripts or a graphics card it's still a page. With both, the lines draw it.
+    document.documentElement.classList.remove("no-gl");
+  </script>
   <link rel="stylesheet" href="style.css">
+  <link rel="preload" as="font" type="font/woff2" href="fonts/anybody.woff2" crossorigin>
+  <link rel="preload" as="fetch" href="img/mouth.avif" crossorigin>
+  <link rel="modulepreload" href="listen.js">
+  <link rel="modulepreload" href="gl.js">
+  <link rel="modulepreload" href="glsl.js">
+  <link rel="modulepreload" href="letters.js">
+  <link rel="modulepreload" href="lips.js">
+  <link rel="modulepreload" href="scenes.js">
+  <link rel="modulepreload" href="sound.js">
+  <link rel="modulepreload" href="strings.js">
+  <script type="module" src="main.js" onerror="document.documentElement.classList.add('no-gl')"></script>
 </head>
 <body>
-  <header class="menubar">
-    <a class="menubar-mark" href="#top" aria-label="computer, listen">c<span>,</span></a>
-    <nav class="menubar-nav" aria-label="sections">
-      <a href="#controls">controls</a>
-      <a href="#local">privacy</a>
-      <a href="#extras">extras</a>
+  <a class="skip" href="#main">skip to the page</a>
+  <canvas class="lines" data-lines aria-hidden="true"></canvas>
+
+  <header class="top" data-top>
+    <a class="mark" href="#top"><img src="img/icon.png" alt="" width="256" height="256"><span>computer, listen</span></a>
+    <nav aria-label="on this page">
+      <a href="#clean">cleanup</a>
+      <a href="#keys">shortcuts</a>
+      <a href="#private">privacy</a>
       <a href="#pi">pi</a>
-      <a href="#get">download</a>
     </nav>
-    <div class="menubar-status">
-      <span class="mic-state" data-mic-state>mic off</span>
-      <time class="clock" data-clock>00:00</time>
-    </div>
+    <button type="button" data-sound>sound off</button>
+    <a class="button" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
   </header>
 
-  <main id="top">
-    <section class="desk" aria-label="computer, listen" data-desk>
-      <div class="desk-intro">
-        <p class="label">on-device dictation for macOS</p>
-        <p class="desk-lede">you talk. your mac types. clean text lands at your cursor, and nothing leaves the room.</p>
-        <div class="desk-actions">
-          <a class="btn btn-lime" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
-          <span class="hint" data-hint>or hold <kbd data-demo-key>space</kbd> to try it here</span>
-        </div>
-      </div>
-
-      <article class="win win-transcript" data-win style="--x: 0px; --y: 0px">
-        <div class="win-bar" data-drag>
-          <span class="win-close" aria-hidden="true"></span>
-          <span class="win-title">untitled.txt</span>
-          <span class="win-meta" data-state-label>idle</span>
-        </div>
-        <div class="win-body">
-          <div class="field" contenteditable="true" spellcheck="false" data-field aria-label="dictation demo text field"></div>
-          <p class="field-foot">it's just text. edit it. nothing gets sent.</p>
-        </div>
-      </article>
-
-      <article class="win win-speaker" data-win style="--x: 0px; --y: 0px">
-        <div class="win-bar" data-drag>
-          <span class="win-close" aria-hidden="true"></span>
-          <span class="win-title">monitor</span>
-        </div>
-        <div class="win-body">
-          <canvas class="dither" data-speaker aria-hidden="true"></canvas>
-        </div>
-      </article>
-
-      <span class="sticker sticker-lime" style="--r: -6deg">on device</span>
-      <span class="sticker sticker-blue" style="--r: -3deg">never hits return</span>
-      <span class="sticker sticker-paper" style="--r: 7deg">macOS 26</span>
-
-      <h1 class="wordmark" aria-label="computer, listen">
-        <span>computer<em>,</em></span>
-        <span>listen</span>
-      </h1>
-
-      <button class="pill" type="button" data-pill aria-label="hold to dictate">
-        <span class="pill-dot" aria-hidden="true"></span>
-        <canvas class="pill-wave" width="120" height="24" data-wave aria-hidden="true"></canvas>
-        <span class="pill-time" data-timer>0:00</span>
-      </button>
+  <main id="main">
+    <section class="hero" id="top" data-beat>
+      <p class="block pitch" data-block><span>hold a key, talk, let go.</span> <span>your mac types it.</span></p>
+      <h1 class="loud" data-words><span>say it</span> <span>out</span> <span>loud</span></h1>
     </section>
 
-    <section class="controls" id="controls">
-      <div class="section-head">
-        <h2 data-fit>hold a key. talk. let go.</h2>
-        <p class="controls-hint">every key is yours. click one to rebind it.</p>
-      </div>
-      <dl class="keys">
-        <div class="key-row">
-          <dt><button class="bind" type="button" data-bind="hold" data-default="fn"></button></dt>
-          <dd><strong>hold to talk</strong></dd>
+    <section class="how" id="how" data-beat>
+      <h2 class="sr">how it works</h2>
+      <div class="stage" data-stage-box>
+        <div class="step" data-step data-on>
+          <p class="loud" data-words>hold</p>
+          <p class="block" data-block>any key you like. it starts as fn.</p>
         </div>
-        <div class="key-row">
-          <dt><button class="bind" type="button" data-bind="handsfree" data-default="fn+space"></button></dt>
-          <dd><strong>hands-free</strong></dd>
+        <div class="step is-loudest" data-step>
+          <p class="loud" data-words>talk</p>
+          <p class="block" data-block>ramble, start again, it's all ears.</p>
         </div>
-        <div class="key-row">
-          <dt><button class="bind" type="button" data-bind="cancel" data-default="esc"></button></dt>
-          <dd><strong>cancel</strong></dd>
-        </div>
-        <div class="key-row">
-          <dt><button class="bind" type="button" data-bind="edit" data-default="fn+control"></button></dt>
-          <dd><strong>edit selection by voice</strong></dd>
-        </div>
-      </dl>
-    </section>
-
-    <section class="local" id="local">
-      <div class="section-head">
-        <h2 data-fit>nothing leaves the room.</h2>
-        <p>speech and cleanup run on your mac. works with wi-fi off.</p>
-      </div>
-      <div class="local-art">
-        <div class="receipt" role="table" aria-label="what happens to your voice">
-          <p class="receipt-head">computer, listen<br>what happened to your voice</p>
-          <div class="receipt-row" role="row"><span role="cell">recognition</span><span role="cell">on device</span></div>
-          <div class="receipt-row" role="row"><span role="cell">cleanup</span><span role="cell">on device</span></div>
-          <div class="receipt-row" role="row"><span role="cell">audio saved</span><span role="cell">0 bytes</span></div>
-          <div class="receipt-row" role="row"><span role="cell">cloud requests</span><span role="cell">0</span></div>
-          <div class="receipt-row" role="row"><span role="cell">analytics</span><span role="cell">none</span></div>
-          <div class="receipt-row" role="row"><span role="cell">history</span><span role="cell">local, optional</span></div>
-          <p class="receipt-foot">if cleanup fails you get your words back as you said them.</p>
-        </div>
-        <svg class="seal" viewBox="0 0 200 200" aria-hidden="true">
-          <defs><path id="seal-path" d="M100,100 m-74,0 a74,74 0 1,1 148,0 a74,74 0 1,1 -148,0"/></defs>
-          <circle cx="100" cy="100" r="96" />
-          <circle cx="100" cy="100" r="56" />
-          <text class="seal-ring"><textPath href="#seal-path" textLength="462" lengthAdjust="spacing">on device · no cloud · audio never saved · </textPath></text>
-          <text class="seal-mark" x="100" y="122" text-anchor="middle">c<tspan>,</tspan></text>
-        </svg>
-      </div>
-    </section>
-
-    <section class="chain" id="extras" data-chain>
-      <div class="section-head">
-        <h2 data-fit>say it messy. get it clean.</h2>
-      </div>
-
-      <div class="output">
-        <p class="output-label"><span data-output-target>as said</span><span>original kept in history</span></p>
-        <p class="output-text" data-output aria-live="polite"></p>
-      </div>
-
-      <div class="board">
-        <div class="pedal pedal-lime">
-          <span class="led" aria-hidden="true"></span>
-          <h3>cleanup</h3>
-          <p>no ums. real punctuation.</p>
-          <button class="stomp" type="button" aria-pressed="false" data-pass="cleanup" aria-label="cleanup"></button>
-        </div>
-        <div class="pedal pedal-blue">
-          <span class="led" aria-hidden="true"></span>
-          <h3>dictionary</h3>
-          <p>super base → Supabase</p>
-          <button class="stomp" type="button" aria-pressed="false" data-pass="dictionary" aria-label="dictionary"></button>
-        </div>
-        <div class="pedal pedal-pink">
-          <span class="led" aria-hidden="true"></span>
-          <h3>style</h3>
-          <div class="selector" role="radiogroup" aria-label="app style">
-            <button type="button" role="radio" aria-checked="false" data-style="notes">notes</button>
-            <button type="button" role="radio" aria-checked="false" data-style="slack">slack</button>
-            <button type="button" role="radio" aria-checked="false" data-style="mail">mail</button>
-          </div>
-          <button class="stomp" type="button" aria-pressed="false" data-pass="style" aria-label="style"></button>
-        </div>
-        <div class="pedal pedal-paper">
-          <span class="led" aria-hidden="true"></span>
-          <h3>voice edit</h3>
-          <p>"make it shorter"</p>
-          <button class="stomp" type="button" aria-pressed="false" data-pass="shorter" aria-label="voice edit: make it shorter"></button>
-        </div>
-      </div>
-      <p class="chain-foot">also: snippets, searchable history, a pill you can park anywhere.</p>
-    </section>
-
-    <section class="pi" id="pi">
-      <div class="section-head">
-        <h2>also lives in pi.</h2>
-        <p>press <kbd class="cap cap-inline">F6</kbd>, talk, press it again. it lands in <a href="https://github.com/badlogic/pi-mono">pi</a>'s editor and never sends itself.</p>
-      </div>
-      <div class="win win-term">
-        <div class="win-bar">
-          <span class="win-close" aria-hidden="true"></span>
-          <span class="win-title">pi — zsh</span>
-        </div>
-        <div class="win-body term">
-          <div class="term-line"><span class="term-prompt">$</span> <span data-copy-src>pi install https://github.com/Jeecabs/yapping-to-a-pi</span><button class="copy" type="button" data-copy>copy</button></div>
-          <div class="term-line term-dim">building native helper… done</div>
-          <div class="term-gap"></div>
-          <div class="term-line term-dim">[ <span class="rec">●</span> Dictate ]</div>
-          <div class="term-line"><span class="term-prompt">&gt;</span> refactor the settings loader so it returns early instead of nesting everything<span class="term-caret"></span></div>
-          <div class="term-gap"></div>
-          <div class="term-line term-dim">F6 listen · F6 insert · edit, then send it yourself</div>
+        <div class="step is-quieter" data-step>
+          <p class="loud" data-words>let go</p>
+          <p class="block" data-block>it's typed, right where your cursor is. it never presses return.</p>
         </div>
       </div>
     </section>
 
-    <section class="get" id="get">
-      <div class="section-head">
-        <h2 data-fit>talk to your computer.</h2>
-      </div>
-      <div class="get-grid">
-        <div class="get-download">
-          <a class="btn btn-lime btn-big" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download computer, listen</a>
-          <p class="get-meta">signed dmg · macOS 26+</p>
-          <ul class="reqs">
-            <li><span>cleanup</span> needs Apple Intelligence</li>
-            <li><span>source</span> <a href="https://github.com/Jeecabs/yapping-to-a-pi">github</a></li>
-          </ul>
+    <section class="clean" id="clean" data-beat>
+      <div class="row">
+        <div class="block" data-block>
+          <h2>say um all you like.</h2>
+          <p>cleanup takes it out and adds the full stops. it's off until you want it.</p>
         </div>
-        <div class="win win-dmg" aria-hidden="true">
-          <div class="win-bar">
-            <span class="win-close"></span>
-            <span class="win-title">computer, listen.dmg</span>
-          </div>
-          <div class="win-body dmg">
-            <figure class="dmg-item">
-              <img src="img/icon.png" alt="" width="112" height="112">
-              <figcaption>computer, listen</figcaption>
-            </figure>
-            <svg class="dmg-arrow" viewBox="0 0 120 24"><path d="M2 12 H108" /><path d="M100 4 L112 12 L100 20" /></svg>
-            <figure class="dmg-item">
-              <span class="folder"></span>
-              <figcaption>Applications</figcaption>
-            </figure>
-          </div>
+        <button type="button" class="switch" role="switch" aria-checked="false" data-clean data-block><span>cleanup</span><b>off</b><b>on</b></button>
+      </div>
+      <div class="sentence">
+        <p class="loud" data-messy>um can we uh move thursday to like friday the dentist happened</p>
+        <p class="loud" data-tidy aria-hidden="true">Can we move Thursday to Friday? The dentist happened.</p>
+      </div>
+    </section>
+
+    <section class="keys" id="keys" data-beat>
+      <div class="list">
+        <h2 class="block" data-block>pick any key.</h2>
+        <ul>
+          <li class="block" data-block><button type="button" data-bind="hold" data-default="fn" aria-label="hold to talk"><b>fn</b></button> <span>hold to talk</span></li>
+          <li class="block" data-block><button type="button" data-bind="handsfree" data-default="fn+space" aria-label="hands-free"><b>fn</b><b>space</b></button> <span>hands-free</span></li>
+          <li class="block" data-block><button type="button" data-bind="edit" data-default="control+fn" aria-label="edit what's selected"><b>control</b><b>fn</b></button> <span>edit what's selected</span></li>
+          <li class="block" data-block><button type="button" data-bind="cancel" data-default="esc" aria-label="cancel"><b>esc</b></button> <span>cancel</span></li>
+        </ul>
+      </div>
+      <div class="glyph" aria-hidden="true"><b class="loud" data-glyph>fn</b></div>
+    </section>
+
+    <section class="private" id="private" data-beat>
+      <div class="block" data-block>
+        <h2>it stays between you and your mac.</h2>
+        <p><span>no account,</span> <span>no cloud,</span> <span>no recordings.</span></p>
+      </div>
+    </section>
+
+    <section class="pi" id="pi" data-beat>
+      <h2 class="sr">it works in pi too</h2>
+      <p class="loud" data-words aria-hidden="true">pi</p>
+      <div class="notes">
+        <p class="block" data-block>it's in <a href="https://github.com/badlogic/pi-mono">pi</a> too. press <kbd>F6</kbd>, or any key you like, talk, press it again. your words wait in the prompt.</p>
+        <div class="block command" data-block><code data-command>pi install https://github.com/Jeecabs/yapping-to-a-pi</code><button type="button" data-copy>copy</button></div>
+      </div>
+    </section>
+
+    <section class="get" id="get" data-beat>
+      <div class="stage" data-stage-box>
+        <div class="inside" data-inside>
+          <h2 class="shout">go on, say something.</h2>
+          <a class="button is-large" href="https://github.com/Jeecabs/yapping-to-a-pi/releases/latest/download/computer-listen.dmg" data-download>download for mac</a>
+          <p>free. 1.6 MB, for macOS 26.</p>
+          <footer>
+            <a href="https://github.com/Jeecabs/yapping-to-a-pi">source</a>
+            <a href="https://github.com/Jeecabs/yapping-to-a-pi/releases">releases</a>
+            <a href="https://github.com/Jeecabs/yapping-to-a-pi/blob/main/LICENSE">GPL-3.0</a>
+          </footer>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="foot">
-    <canvas class="dither foot-mark" data-mark aria-hidden="true"></canvas>
-    <div class="foot-row">
-      <span>computer, listen. made on a computer that listens.</span>
-    </div>
-  </footer>
+  <p class="loud said" data-said aria-hidden="true"></p>
+  <p class="sr" data-typed role="status"></p>
 
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.186.1/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.186.1/examples/jsm/"
-      }
-    }
-  </script>
-  <script src="main.js" defer></script>
-  <script type="module" src="scene.js"></script>
+  <button type="button" class="hold" data-hold>
+    <span class="when-idle">hold <kbd data-hold-label>space</kbd> and talk</span>
+    <span class="when-touch">hold here and talk</span>
+    <span class="when-held" data-heard></span>
+  </button>
 </body>
 </html>
